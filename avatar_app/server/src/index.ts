@@ -31,6 +31,18 @@ import { metrics, startMetricsServer, type StartFailureReason } from "./metrics"
 import { assemble, personaSource, PersonaError, type AssembledPersona } from "./personas";
 import { addSession, getSession, liveCount, stopAll, stopSession } from "./registry";
 import { Session } from "./session";
+import { authorizeWebSocket } from "./ws-auth";
+import {
+  verifyStudentFromCookie,
+  createAvatarChat,
+  appendAvatarTurn,
+  type AvatarStudentAuth,
+} from "./openwebui";
+import {
+  assertWebSocketTicketConfigured,
+  issueWebSocketTicket,
+  verifyWebSocketTicket,
+} from "./ws-ticket";
 
 const WEB_DIST = fileURLToPath(new URL("../../web/dist", import.meta.url));
 const MIME: Record<string, string> = {
@@ -117,6 +129,46 @@ async function handleStart(req: IncomingMessage, res: ServerResponse): Promise<v
     );
   }
 
+  // AV3 — Only same-origin browser requests may start billable sessions.
+  // This protects cookie-authenticated requests against cross-site starts.
+  if (req.headers["sec-fetch-site"] !== "same-origin") {
+    return refuse(
+      res,
+      403,
+      "bad_request",
+      "This request was blocked.",
+      "Missing or non-same-origin Fetch Metadata",
+    );
+  }
+
+  // AV3 — Verify the student's existing Open WebUI login.
+  // Authentication must succeed before startUpstream() is called.
+  let studentAuth: AvatarStudentAuth;
+  try {
+    studentAuth = await verifyStudentFromCookie(req.headers.cookie);
+  } catch {
+    return refuse(
+      res,
+      401,
+      "bad_request",
+      "Please sign in to Open WebUI before starting a practice session.",
+      "Student authentication failed",
+    );
+  }
+
+    // AV3 — A ticket secret is required before any billable session.
+  try {
+    assertWebSocketTicketConfigured();
+  } catch (err) {
+    return refuse(
+      res,
+      503,
+      "not_configured",
+      STUDENT_MESSAGES.unavailable,
+      errorText(err),
+    );
+  }
+
   // AV2 — which client to play.
   const body = (await readJson(req)) as { persona_id?: unknown };
   const personaId = typeof body.persona_id === "string" ? body.persona_id.trim() : "";
@@ -148,15 +200,33 @@ async function handleStart(req: IncomingMessage, res: ServerResponse): Promise<v
   }
 
   try {
+    // B13 — Create a chat under the verified student's account.
+    // Do this before starting the billable avatar session.
+    const chatId = await createAvatarChat(
+      studentAuth,
+      `Avatar practice - ${persona.name}`,
+    );
+
     const upstream = await startUpstream();
+    const ticket = issueWebSocketTicket(
+      studentAuth.userId,
+      upstream.sessionId,
+    );
     const session = new Session(
       upstream.sessionId,
       upstream.wsUrl,
       {
         persona,
+        studentId: studentAuth.userId,
         maxSessionMs: config.limits.maxSessionMin * 60_000,
         requestStartedAt,
+
+        // B13 — Save finalized transcript turns to Open WebUI.
+        persistTurn: async (turn) => {
+          await appendAvatarTurn(studentAuth, chatId, turn);
+        },
       },
+
       (id, reason) => void stopSession(id, reason),
     );
     addSession(session);
@@ -172,7 +242,7 @@ async function handleStart(req: IncomingMessage, res: ServerResponse): Promise<v
       livekit_client_token: upstream.livekitClientToken,
       // Relative on purpose: the browser dials the same origin it loaded from
       // (the Vite proxy in dev, this server in prod).
-      ws_path: `/ws/${upstream.sessionId}`,
+      ws_path: `/ws/${upstream.sessionId}?ticket=${encodeURIComponent(ticket)}`,
       persona: { id: persona.id, name: persona.name },
       max_session_seconds: Math.round(config.limits.maxSessionMin * 60),
     });
@@ -181,12 +251,50 @@ async function handleStart(req: IncomingMessage, res: ServerResponse): Promise<v
   }
 }
 
-async function handleStop(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  const body = (await readJson(req)) as { session_id?: string };
-  if (typeof body.session_id === "string") await stopSession(body.session_id, "client_stop");
-  // Already-gone is success: the caller wanted it gone and it is gone.
+
+async function handleStop(
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  // AV3 — Block cross-site requests from stopping sessions.
+  if (req.headers["sec-fetch-site"] !== "same-origin") {
+    json(res, 403, { error: "This request was blocked." });
+    return;
+  }
+
+  // AV3 — Verify the student's Open WebUI login.
+  let studentAuth: AvatarStudentAuth;
+
+  try {
+    studentAuth = await verifyStudentFromCookie(req.headers.cookie);
+  } catch {
+    json(res, 401, { error: "Please sign in to Open WebUI." });
+    return;
+  }
+
+  const body = (await readJson(req)) as { session_id?: unknown };
+
+  if (typeof body.session_id !== "string" || !body.session_id) {
+    json(res, 400, { error: "Session ID is required." });
+    return;
+  }
+
+  const session = getSession(body.session_id);
+
+  // A student cannot terminate another student's session.
+  if (session && session.studentId !== studentAuth.userId) {
+    json(res, 403, { error: "You cannot stop this session." });
+    return;
+  }
+
+  if (session) {
+    await stopSession(body.session_id, "client_stop");
+  }
+
+  // Already-stopped sessions are considered successfully stopped.
   res.writeHead(204).end();
 }
+
 
 async function serveStatic(res: ServerResponse, pathname: string): Promise<void> {
   let rel: string;
@@ -220,14 +328,27 @@ async function serveStatic(res: ServerResponse, pathname: string): Promise<void>
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 
+
 server.on("upgrade", (req, socket, head) => {
-  const match = /^\/ws\/([A-Za-z0-9_-]+)$/.exec(new URL(req.url ?? "", "http://x").pathname);
-  const session = match?.[1] ? getSession(match[1]) : undefined;
-  if (!session) {
-    socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+  const authorization = authorizeWebSocket(
+    req.url,
+    getSession,
+  );
+
+  if (authorization.status !== 200) {
+    const statusLine =
+      authorization.status === 404
+        ? "404 Not Found"
+        : "401 Unauthorized";
+
+    socket.write(
+      `HTTP/1.1 ${statusLine}\r\nConnection: close\r\n\r\n`,
+    );
     socket.destroy();
     return;
   }
+
+  const session = authorization.session;
   wss.handleUpgrade(req, socket, head, (ws) => {
     // One browser per session. The loser of a race (second tab, double click)
     // closes without entering the teardown below, so it cannot stop the

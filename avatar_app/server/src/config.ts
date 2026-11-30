@@ -84,7 +84,7 @@ export const config = {
       fileURLToPath(new URL("../../personas", import.meta.url)),
     ),
     /** Open WebUI workspace models carrying this tag are offered as personas. */
-    tag: env("AVATAR_PERSONA_TAG", "avatar"),
+    tag: env("AVATAR_PERSONA_TAG", "family"),
   },
 
   // Same variable names the grading service uses (grading_feature/backend).
@@ -105,16 +105,28 @@ export const config = {
  * `/api/session/start` (refused, with the names logged server-side) — not a
  * crash, so `pnpm dev` works before the `.env` is filled in.
  */
+
 export function missingConfig(): string[] {
   const required: [string, string][] = [
     ["LIVEAVATAR_API_KEY", config.liveavatar.apiKey],
     ["OPENAI_API_KEY", config.gptlive.apiKey],
+
+    // AV3 and B13 always need Open WebUI.
+    ["OPENWEBUI_BASE_URL", config.openwebui.baseUrl],
+
+    // AV3 requires signed WebSocket tickets.
+    ["AVATAR_TICKET_SECRET", process.env.AVATAR_TICKET_SECRET ?? ""],
   ];
+
+  // Admin access is only needed for Open WebUI personas.
   if (config.personas.source === "openwebui") {
-    required.push(
-      ["OPENWEBUI_BASE_URL", config.openwebui.baseUrl],
-      ["OPENWEBUI_API_KEY", config.openwebui.apiKey],
-    );
+    required.push([
+      "OPENWEBUI_API_KEY",
+      config.openwebui.apiKey,
+    ]);
   }
-  return required.filter(([, value]) => !value).map(([name]) => name);
+
+  return required
+    .filter(([, value]) => !value)
+    .map(([name]) => name);
 }
