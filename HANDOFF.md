@@ -6,6 +6,26 @@ This document is what we wish we had when we started. Read it before touching an
 
 ---
 
+## Fall 2026 update: the couple avatar meeting (2026-11-24)
+
+Students can now talk out loud to Tony and Antonella Beckham, two video avatars, from Open
+WebUI's **Talk to the avatar** button. The code is in
+[`liveavatar-gpt-live-demos/`](liveavatar-gpt-live-demos/). It runs as the opt-in compose
+service `avatar-app` at `/practice/` (setup: [`SETUP.md` step 12](SETUP.md#12-couple-avatar-meeting-optional)).
+
+- **Design and status:** [`AVATAR_TRACK.md` §16](capstone_fall2026/AVATAR_TRACK.md#16-implementation-the-gpt-live-avatar-bridge-av0av7).
+  The earlier single-avatar `avatar_app/` was merged into it and deleted.
+- **Locally, it is still the upstream starter.** It needs no login and reads its personas
+  from local files. Only the compose service turns on sign-in, Open WebUI personas, the
+  time limit and metrics. Keep new behaviour behind those switches.
+- **Not yet verified on the real stack:**
+  - the token hand-over from Open WebUI;
+  - a full spoken meeting;
+  - the image build on the VM.
+- **Before any real student session:** B2 consent sign-off is still required.
+
+---
+
 ## Fall 2026 update: A13 preparation (2026-10-20)
 
 The [A13 production upgrade runbook](SETUP.md#a13-production-upgrade-runbook-preparation)

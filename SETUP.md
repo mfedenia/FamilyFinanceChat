@@ -642,6 +642,69 @@ Then click **Refresh** (same cost warning as above).
 
 ---
 
+## 12. Couple avatar meeting (optional)
+
+Students talk out loud to Tony and Antonella Beckham, two video avatars, at
+`https://<PUBLIC_HOSTNAME>/practice/`. They open it from Open WebUI with the **Talk to the
+avatar** button under any reply from **The Beckhams**. The app lives in
+[`liveavatar-gpt-live-demos/`](liveavatar-gpt-live-demos/); its design and task list are in
+[`AVATAR_TRACK.md` §16](capstone_fall2026/AVATAR_TRACK.md#16-implementation-the-gpt-live-avatar-bridge-av0av7).
+
+It is **off unless you ask for it** (compose profile `avatar`). A stack without the profile is
+unchanged; `/practice/` then answers 502.
+
+**Cost:** each meeting runs two LiveAvatar sessions and two GPT-Live sessions, about $0.28
+per student-minute. Meetings stop at `AVATAR_MAX_SESSION_MIN` (default 30). Setting
+`AVATAR_ENABLED=false` in `.env` and recreating the service refuses all new meetings.
+
+**12a. Keys.** Create `liveavatar-gpt-live-demos/.env` (gitignored; never commit it):
+
+```bash
+LIVEAVATAR_API_KEY=...      # https://app.liveavatar.com/developers
+OPENAI_API_KEY=...          # needs GPT-Live and api.decisions.write
+OPENWEBUI_API_KEY=...       # an Open WebUI ADMIN's API key: reads the spouse presets
+```
+
+The compose service sets everything else: sign-in required, personas from Open WebUI, tutor
+off, metrics on port 9464, and `OPENWEBUI_BASE_URL=http://open-webui:8080`.
+
+**12b. Button and personas in Open WebUI.** Run this once, and again after changing the Functions:
+
+```bash
+cd liveavatar-gpt-live-demos
+corepack pnpm install
+OPENWEBUI_BASE_URL=http://localhost:3000 AVATAR_APP_URL=https://<PUBLIC_HOSTNAME>/practice \
+  corepack pnpm openwebui:setup
+```
+
+This installs the banner Filter and the button Action, and creates the student-facing model
+**The Beckhams** (`family-beckham`). It also creates the two avatar personas
+`family-beckham-tony` and `family-beckham-antonella`, but only if they are missing. These two
+are inactive and visible only to admins. To edit what a spouse knows or says, open
+**Workspace → Models** and change that spouse's system prompt, or attach knowledge to it.
+`--reset-personas` overwrites them from `server/prompts/couple/*.md`.
+
+**12c. Start it.**
+
+```bash
+docker compose --profile avatar up -d --build avatar-app
+docker compose exec proxy caddy reload --config /etc/caddy/Caddyfile   # the /practice/ route
+docker compose restart prometheus         # the avatar-app scrape job
+docker compose logs avatar-app --tail 20  # "deployed mode: sign-in openwebui, personas from ..."
+```
+
+**Check:** while signed out, `curl -s -X POST https://<PUBLIC_HOSTNAME>/practice/api/couple/start`
+must answer 401. While signed in to Open WebUI as a student, chat with **The Beckhams**, press
+**Talk to the avatar**, then **Start meeting**. When you end the meeting, it appears in the
+student's chats, tagged `avatar`.
+
+Open WebUI extension surfaces: Functions (A2 Filter, A4 Action), public REST API (A7), sidecar
+container (A8), proxy route (A9). Nothing in Open WebUI changes. On an upstream release, only
+the REST calls in `liveavatar-gpt-live-demos/server/src/openwebui.ts` can break, and the
+Functions' `execute` and `embeds` events.
+
+---
+
 ## You're done when
 
 - [ ] `docker compose ps` shows every service from step 4 running
@@ -684,6 +747,7 @@ container published beyond `127.0.0.1`. It terminates TLS and routes by path:
 | `https://<PUBLIC_HOSTNAME>/` | Open WebUI | Students and staff, with Open WebUI's own login |
 | `https://<PUBLIC_HOSTNAME>/grading/` | Grading dashboard | Instructors, with HTTP basic auth held by the proxy |
 | `https://<PUBLIC_HOSTNAME>/grafana/` | Grafana | Maintainers, with Grafana's own login |
+| `https://<PUBLIC_HOSTNAME>/practice/` | Couple avatar meeting (profile `avatar`, step 12) | Students; the app checks their Open WebUI sign-in |
 
 Prometheus, cAdvisor, the metrics exporter and the OTel collector are not routed: they have no
 login. Reach them over SSH (see [Prerequisites](#choose-a-hostname-and-open-the-firewall-gcp)).

@@ -130,6 +130,19 @@ export const PROFILES: Record<Speaker, Profile> = {
   },
 };
 
+/** The wrap-up nudge goes out this long before the hard stop (half the limit when it is very short). */
+const WRAP_UP_LEAD_MS = 60_000;
+
+/** "Speak now" wording on purpose: see armTimeLimit. Well under the 500-token append limit. */
+function wrapUpPrompt(p: Profile): string {
+  return (
+    `The meeting has to end in about a minute. If the adviser is in the middle of speaking, let them finish ` +
+    `their sentence first; otherwise speak RIGHT NOW, without waiting for them. In character as ${p.name}, say ` +
+    `that you and ${p.otherName} need to leave soon and ask whether they have one last question. If they ask ` +
+    `one, answer it briefly, then thank them and say goodbye for both of you.`
+  );
+}
+
 function meetingRules(p: Profile): string {
   return `
 
@@ -480,6 +493,8 @@ export class CoupleSession implements LiveSession {
   readonly spouses: Record<Speaker, Spouse>;
   /** Set once the meeting has been saved as an Open WebUI chat (at stop). */
   openWebUIChatId: string | null = null;
+  /** Deployed mode: the Open WebUI user who started it (registry.ts). */
+  ownerId?: string;
 
   private frontend: WebSocket | null = null;
   private stopping = false;
@@ -519,6 +534,10 @@ export class CoupleSession implements LiveSession {
   /** Spouse-to-spouse handoffs since the adviser last spoke. */
   private handoffs = 0;
 
+  // ── time limit (AVATAR_MAX_SESSION_MIN) ──
+  private wrapUpTimer: NodeJS.Timeout | null = null;
+  private limitTimer: NodeJS.Timeout | null = null;
+
   // ── transcript ──
   readonly transcript = new TranscriptRecorder();
   private readonly startedAt = new Date();
@@ -556,9 +575,39 @@ export class CoupleSession implements LiveSession {
     }
   }
 
+  /**
+   * Hard cap on the meeting (deployed mode). About a minute before it, the
+   * spouse holding the floor (Tony if nobody does) is told to wrap up — worded
+   * "speak now", because GPT-Live never acts on "at the next pause" while the
+   * adviser is quiet (measured 2026-11-22, AVATAR_TRACK §16 AV5a). At the cap the page
+   * gets an `ended` message and `onLimit` stops the meeting. Timed from here,
+   * right after both LiveAvatar sessions started billing.
+   */
+  armTimeLimit(maxMs: number, onLimit: () => void): void {
+    if (!(maxMs > 0)) return;
+    const lead = Math.min(WRAP_UP_LEAD_MS, maxMs / 2);
+    this.wrapUpTimer = setTimeout(() => {
+      this.wrapUpTimer = null;
+      if (this.stopping || !this.readyEmitted) return;
+      const who = this.floor ?? "tony";
+      this.log(`time limit approaching — asking ${PROFILES[who].name} to wrap up`);
+      this.spouses[who].bridge.append("instructions", wrapUpPrompt(PROFILES[who]));
+    }, maxMs - lead);
+    this.limitTimer = setTimeout(() => {
+      this.limitTimer = null;
+      if (this.stopping) return;
+      const minutes = Math.round((maxMs / 60_000) * 10) / 10;
+      this.log(`time limit reached (${minutes} min) — ending the meeting`);
+      this.emit({ type: "ended", reason: "time_limit", message: `This practice meeting reached its ${minutes}-minute limit.` });
+      onLimit();
+    }, maxMs);
+  }
+
   async stop(reason = "stopped"): Promise<void> {
     this.stopping = true;
-    for (const t of [this.holdTimer, this.decideTimer, this.interruptWatch]) if (t) clearTimeout(t);
+    for (const t of [this.holdTimer, this.decideTimer, this.interruptWatch, this.wrapUpTimer, this.limitTimer]) {
+      if (t) clearTimeout(t);
+    }
     await Promise.all(Object.values(this.spouses).map((s) => s.bridge.close()));
     for (const s of Object.values(this.spouses)) s.media.close();
     this.frontend = null;

@@ -8,6 +8,9 @@ import { defineConfig } from "vite";
 // Two pages: index.html is the couple meeting (Tony + Antonella),
 // tutor.html is the original Japanese-tutor demo.
 export default defineConfig({
+  // "/" unless VITE_BASE is set: the container image builds with
+  // VITE_BASE=/practice/ for https://<host>/practice/ (see web/src/base.ts).
+  base: process.env.VITE_BASE || "/",
   server: {
     port: 5173,
     proxy: {

@@ -92,7 +92,7 @@ of Taehyun Park's duo (`feat/liveavatar-duo`) plus transcript saving:
 | **Backchannel** (Park) | "Mm-hmm" or "okay" (under three words, no question mark) while a spouse is still talking keeps that spouse speaking instead of opening a new decision. |
 | **Cut-off notice** (Park) | A spouse the adviser talks over is told, silently, that the end of its reply was not heard. |
 | **Decision shown on the page** | Under the controls: who has the floor and why (a name was said; the decision model, its time and each spouse's probability; chime-in, handoff, backchannel). The same reasons are in the transcript's `floor` list. |
-| **Personas from Open WebUI** (Park, optional) | With the four variables below set, each spouse's persona is the system prompt of an Open WebUI client model preset, read through the public REST API before any avatar starts (a wrong id or key costs nothing). Otherwise `server/prompts/couple/*.md` is used. |
+| **Personas from Open WebUI** (Park, optional) | With the four variables below set, each spouse's persona is the system prompt of an Open WebUI client model preset, read through the public REST API before any avatar starts (a wrong id or key costs nothing). Otherwise `server/prompts/couple/*.md` is used. Deployed (`AVATAR_PERSONA_SOURCE=openwebui`), the presets follow the page's `?family=` instead: `family-<id>-tony` / `family-<id>-antonella` (see Production notes). |
 
 Optional settings, in this folder's `.env` or the shell:
 
@@ -285,10 +285,27 @@ window.__ui({ widget: "learned_words", props: { title: "Words so far", words: [{
 
 ## Production notes
 
-This is a starter, not a deployment. Before exposing it publicly: add auth on
-`/api/session/start` and the websocket upgrade, hide upstream error bodies,
-and read the hardening list in
-[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#production-hardening).
+Run as-is (`pnpm dev`), this is still a starter: no login, verbatim upstream
+errors, no time limit. **Deployed mode** turns those on. FamilyFinanceChat runs
+it as the `avatar-app` compose service at `https://<host>/practice/`; the steps
+are in the repo's [`SETUP.md` step 12](../SETUP.md#12-couple-avatar-meeting-optional).
+Each setting is off unless set, so local development is unchanged:
+
+| Variable | Deployed (compose) | What it does |
+|---|---|---|
+| `AVATAR_AUTH` | `openwebui` | `/api/couple/start` needs a signed-in Open WebUI student. The token comes from the button's URL fragment, a Bearer header or Open WebUI's `token` cookie, and is checked with `GET /api/v1/auths/`. API keys and pending accounts are refused. The websocket needs the one-time ticket from the start response. Only the student who started a meeting can stop it. Errors become plain words. |
+| `AVATAR_PERSONA_SOURCE` | `openwebui` | `?family=beckham` → personas from the presets `family-beckham-tony` and `family-beckham-antonella` (each with its own prompt and knowledge), read with `OPENWEBUI_API_KEY` (an admin's). First, the student's own token must be able to read `family-beckham`. `pnpm openwebui:setup` creates both presets. |
+| `AVATAR_ENABLED` | `true` | Kill switch: `false` refuses new meetings before anything bills. |
+| `AVATAR_MAX_SESSION_MIN` | `30` | Hard limit. About a minute before it, the spouse holding the floor wraps up in character. |
+| `AVATAR_METRICS_PORT` | `9464` | Prometheus metrics on a separate port, never routed by the proxy. |
+| `AVATAR_TUTOR_ENABLED` | `false` | The tutor page's `/api/session/start` answers 404. |
+| `FAMILY_MODEL_PREFIX` | `family-` | Family model ids are this prefix plus the `?family=` id. |
+| `AVATAR_TICKET_SECRET` | unset | Websocket ticket key. When unset, a random key is made per process. |
+
+The image (`Dockerfile`) builds the page with `VITE_BASE=/practice/`; every URL
+the page requests goes through `web/src/base.ts`. Tests:
+`cd server && npx tsx --test test/deploy-mode.test.ts`. For the rest of the
+hardening list, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#production-hardening).
 
 ## License
 

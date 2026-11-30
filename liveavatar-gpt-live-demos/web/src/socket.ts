@@ -4,6 +4,7 @@
  * over LiveKit, because the server threads audio into the media server itself.
  */
 import type { ClientMessage, ServerMessage, Speaker, Turn, UiMessage } from "../../shared/messages";
+import { appUrl } from "./base";
 
 export interface SessionSocketHandlers {
   onReady: () => void;
@@ -16,6 +17,8 @@ export interface SessionSocketHandlers {
   onClose: () => void;
   /** Couple meeting: which spouse holds the floor now. */
   onFloor?: (speaker: Speaker, why?: string) => void;
+  /** The server ended the meeting on purpose (time limit); `message` is plain words. */
+  onEnded?: (message: string) => void;
 }
 
 export interface SessionSocket {
@@ -28,7 +31,7 @@ export function openSessionSocket(
   handlers: SessionSocketHandlers,
 ): SessionSocket {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}${wsPath}`);
+  const ws = new WebSocket(`${proto}://${location.host}${appUrl(wsPath)}`);
   let closedByUs = false;
 
   ws.onmessage = (event: MessageEvent<string>) => {
@@ -56,6 +59,9 @@ export function openSessionSocket(
         break;
       case "floor":
         handlers.onFloor?.(msg.speaker, msg.why);
+        break;
+      case "ended":
+        handlers.onEnded?.(msg.message);
         break;
     }
   };

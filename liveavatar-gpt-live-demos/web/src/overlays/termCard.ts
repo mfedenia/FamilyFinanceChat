@@ -6,6 +6,7 @@
  */
 import type { TermCardProps } from "../../../shared/messages";
 import type { OverlayContext } from "./index";
+import { appUrl } from "../base";
 
 // Cache-bust: showing the same card twice must restart its timeline, and an
 // identical src would be a no-op.
@@ -18,6 +19,6 @@ export function showTermCard(ctx: OverlayContext, props: TermCardProps): void {
   if (props.meaning) qs.set("meaning", props.meaning);
   qs.set("t", String(++seq));
 
-  ctx.player.setAttribute("src", `/overlays/term-card.html?${qs}`);
+  ctx.player.setAttribute("src", appUrl(`/overlays/term-card.html?${qs}`));
   ctx.player.classList.add("visible");
 }

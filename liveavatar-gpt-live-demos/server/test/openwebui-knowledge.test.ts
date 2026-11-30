@@ -282,7 +282,7 @@ test("student sign-in: a browser session names the student; an API key is accept
   const owui = await fakeOpenWebUI();
   try {
     useOpenWebUI(owui.url);
-    assert.deepEqual(await whoAmI("student-session"), { id: "u-1", name: "Sam Student", email: "sam@wisc.edu" });
+    assert.deepEqual(await whoAmI("student-session"), { id: "u-1", name: "Sam Student", email: "sam@wisc.edu", role: "user" });
     assert.equal(await whoAmI("student-api-key"), null);
     await assert.rejects(whoAmI("expired"), /did not accept the student's sign-in \(HTTP 401\)/);
     assert.equal(await createChat("student-session", { title: "t", messages: [] }), "chat-1");

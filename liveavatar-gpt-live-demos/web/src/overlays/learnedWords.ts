@@ -9,6 +9,7 @@
  */
 import type { LearnedWordsProps } from "../../../shared/messages";
 import type { OverlayContext } from "./index";
+import { appUrl } from "../base";
 
 // Cache-bust: showing the recap twice must restart its timeline, and an
 // identical src would be a no-op.
@@ -20,6 +21,6 @@ export function showLearnedWords(ctx: OverlayContext, props: LearnedWordsProps):
   qs.set("words", JSON.stringify(props.words));
   qs.set("t", String(++seq));
 
-  ctx.player.setAttribute("src", `/overlays/learned-words.html?${qs}`);
+  ctx.player.setAttribute("src", appUrl(`/overlays/learned-words.html?${qs}`));
   ctx.player.classList.add("visible");
 }

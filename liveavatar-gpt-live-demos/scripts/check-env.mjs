@@ -18,6 +18,12 @@ try {
 }
 
 const required = ["LIVEAVATAR_API_KEY", "OPENAI_API_KEY"];
+// Deployed mode (AVATAR_AUTH / AVATAR_PERSONA_SOURCE = openwebui) also needs Open WebUI.
+const mode = (name) => (process.env[name] ?? "").trim().toLowerCase();
+if (mode("AVATAR_AUTH") === "openwebui" || mode("AVATAR_PERSONA_SOURCE") === "openwebui") {
+  required.push("OPENWEBUI_BASE_URL");
+}
+if (mode("AVATAR_PERSONA_SOURCE") === "openwebui") required.push("OPENWEBUI_API_KEY");
 const missing = required.filter((name) => !process.env[name]);
 
 if (missing.length) {

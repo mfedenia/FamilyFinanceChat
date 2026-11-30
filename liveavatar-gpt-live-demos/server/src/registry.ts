@@ -11,6 +11,7 @@
 
 import type WebSocket from "ws";
 import { stopSession as stopUpstream } from "./liveavatar";
+import { metrics } from "./metrics";
 
 const WATCHDOG_TICK_MS = 5_000;
 
@@ -32,16 +33,30 @@ export interface LiveSession {
   tryAttachFrontend(ws: WebSocket): boolean;
   detachFrontend(ws: WebSocket): void;
   sendMicAudio(audioB64: string): void;
+  /**
+   * Deployed mode (AVATAR_AUTH=openwebui): the Open WebUI user id of the
+   * student who started it. Only they may attach the websocket or stop it.
+   * Unset when auth is off.
+   */
+  ownerId?: string;
 }
 
 const sessions = new Map<string, LiveSession>();
+/** When each session started billing, for avatar_session_seconds_total. */
+const startedAt = new Map<string, number>();
 
 export function addSession(session: LiveSession): void {
   sessions.set(session.sessionId, session);
+  startedAt.set(session.sessionId, Date.now());
 }
 
 export function getSession(sessionId: string): LiveSession | undefined {
   return sessions.get(sessionId);
+}
+
+/** Sessions currently running (each one billing) — the metrics gauge. */
+export function liveCount(): number {
+  return sessions.size;
 }
 
 /**
@@ -52,6 +67,8 @@ export async function stopSession(sessionId: string, reason: string): Promise<bo
   const session = sessions.get(sessionId);
   if (!session) return false;
   sessions.delete(sessionId);
+  metrics.sessionEnded(reason, (Date.now() - (startedAt.get(sessionId) ?? Date.now())) / 1000);
+  startedAt.delete(sessionId);
   console.log(`[registry] stopping ${sessionId.slice(0, 8)} (${reason}, ${sessions.size} live)`);
   // Legs first, so GPT-Live gets its session.close and the avatar finishes its
   // word rather than being cut off underneath.

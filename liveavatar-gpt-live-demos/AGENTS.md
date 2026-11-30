@@ -72,6 +72,17 @@ missing; its required list mirrors `missingConfig()` in `server/src/config.ts`
   `instructions` = directive to follow; `commentary` = information to SAY;
   `thinking` = silent context. v2's silent "commentary" channel is v3
   `thinking` — mapping by the word speaks progress text aloud.
+- **Startup instructions are immutable.** Everything a spouse needs must be in
+  `session.start` (≤ 16k tokens). Mid-session appends are ≤ 500 tokens — for
+  nudges, not content.
+- **An append that should make the model talk must say "speak now".**
+  Measured twice: the greeting (upstream) and the time-limit wrap-up
+  (2026-11-22, in the former `avatar_app/`). A softer "at the next natural
+  pause" was accepted but never spoken while the adviser was quiet.
+- **Appends only take effect while mic audio is streaming.** GPT-Live's
+  context injection rides the input-audio timeline; with no audio frames an
+  append is rejected (`context_injection_incomplete`). The browser streams
+  silence for exactly this reason. Test clients must too.
 - **Model output is untrusted.** The dispatcher clamps it
   (`server/src/tools.ts`); compositions render it with `textContent` only.
 - **Staging is per-widget, client-decided** (`web/src/overlays/index.ts`) —
@@ -120,11 +131,39 @@ The persona is NOT env config: it lives in `server/prompts/*.md` (hardcoded
 fallbacks in `src/prompts.ts` only cover a deleted file). An empty
 `greeting.md` means "say nothing, let the user speak first".
 
+## Deployed mode (FamilyFinanceChat rules that bite here)
+
+The same code runs locally (defaults: no login, local personas, starter
+behaviour) and as the `avatar-app` compose service at `/practice/`, which sets
+the `AVATAR_*` variables in `server/src/config.ts` → `deploy`. Every new
+behaviour must stay off by default so local `pnpm dev` does not change.
+
+- **Open WebUI only over its public REST API**, and all of those calls in
+  `server/src/openwebui.ts`, so an upstream change breaks in one place. Never
+  its database (COMPATIBILITY_POLICY F5).
+- **Sign-in is Open WebUI's** (`auth.ts`): the student's token from the
+  button's URL fragment, a Bearer header, or Open WebUI's `token` cookie,
+  checked with `GET /api/v1/auths/`. The websocket accepts only the one-time
+  ticket from the start response (`ticket.ts`). Every check that can fail runs
+  before either avatar starts billing (`index.ts` `handleCoupleStart`).
+- **Personas, deployed:** `?family=beckham` → presets `family-beckham-tony`
+  and `family-beckham-antonella`, read with the admin `OPENWEBUI_API_KEY`
+  after checking the student can read `family-beckham` with their own token.
+  `pnpm openwebui:setup` creates them (only when missing).
+- **Students see plain words, the log gets the detail** when
+  `AVATAR_AUTH=openwebui` (`index.ts` `refuse`/`say`).
+- **Metrics stay off the public port** (`metrics.ts`): Caddy routes
+  `/practice/*` to `PORT`; metrics listen on `AVATAR_METRICS_PORT`.
+- **Every URL the page requests goes through `appUrl`** (`web/src/base.ts`):
+  the image is built with `VITE_BASE=/practice/`.
+- **No secrets in the repo.** `.env` stays gitignored.
+
 ## Gotchas
 
-- The session is billable from `/api/session/start`. Every teardown path must
-  reach `stopSession` — the registry watchdog (60s idle) is the backstop, not
-  the plan. Max duration is enforced upstream by the account's plan, not here.
+- The session is billable from `/api/session/start` (`/api/couple/start`
+  bills two avatars). Every teardown path must reach `stopSession` — the
+  registry watchdog (60s idle) and, deployed, `AVATAR_MAX_SESSION_MIN` are the
+  backstops, not the plan. Locally, max duration is the account plan's.
 - `stopSession` claims via Map delete, so racing stops are idempotent.
 - One browser per session: the second websocket for the same id is rejected.
 - Media-server readiness means the server said `session.state_updated:

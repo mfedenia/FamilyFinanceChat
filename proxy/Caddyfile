@@ -6,6 +6,7 @@
 #   https://$PUBLIC_HOSTNAME/          -> Open WebUI   (its own login)
 #   https://$PUBLIC_HOSTNAME/grading/  -> grading dashboard (HTTP basic auth, below)
 #   https://$PUBLIC_HOSTNAME/grafana/  -> Grafana      (its own login)
+#   https://$PUBLIC_HOSTNAME/practice/ -> couple avatar meeting (Open WebUI sign-in, checked by the app)
 #
 # TLS is automatic: Caddy obtains and renews a Let's Encrypt certificate for PUBLIC_HOSTNAME,
 # which must resolve to the VM with ports 80 and 443 open. PUBLIC_HOSTNAME=localhost gives a
@@ -39,6 +40,17 @@
 	@grafana path /grafana /grafana/*
 	handle @grafana {
 		reverse_proxy grafana:3000
+	}
+
+	# --- Couple avatar meeting -----------------------------------------------------------
+	# The avatar-app service (compose profile "avatar"). The image is built with
+	# VITE_BASE=/practice/; the prefix is stripped here because the app serves itself from /.
+	# No proxy auth: the app checks the student's Open WebUI sign-in itself (same hostname, so
+	# Open WebUI's token reaches it). Its WebSocket (/practice/ws/...) is proxied as is. Its
+	# metrics port (9464) is deliberately not routed. Without the profile this answers 502.
+	redir /practice /practice/ 308
+	handle_path /practice/* {
+		reverse_proxy avatar-app:8787
 	}
 
 	# --- Open WebUI (everything else, including the /ws/socket.io WebSocket) ------------

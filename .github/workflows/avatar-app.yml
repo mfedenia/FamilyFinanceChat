@@ -1,0 +1,28 @@
+name: avatar-app
+on:
+  push:
+    paths: ["liveavatar-gpt-live-demos/**", ".github/workflows/avatar-app.yml"]
+  pull_request:
+    paths: ["liveavatar-gpt-live-demos/**", ".github/workflows/avatar-app.yml"]
+
+jobs:
+  typecheck-and-test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: liveavatar-gpt-live-demos
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20.19.5"
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      # No real keys: Open WebUI, LiveAvatar and the OpenAI models are local stand-ins.
+      - run: pnpm test
+      - name: Web builds at / and at /practice/
+        run: |
+          pnpm --filter web build
+          VITE_BASE=/practice/ pnpm --filter web build
+          grep -q 'src="/practice/assets/' web/dist/index.html

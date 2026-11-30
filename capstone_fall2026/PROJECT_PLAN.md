@@ -516,7 +516,7 @@ be created and destroyed.
 
 #### B11 · Session interface — **P4**, 8h
 **Steps.** Video pane, a live captions track, a visible end-session control, connection status,
-and a clear "this is an AI" disclosure. Enforce the 15-minute cap in the UI *and* on the server.
+and a clear "this is an AI" disclosure. Enforce the 30-minute cap in the UI *and* on the server.
 Sessions terminate on disconnect rather than idling and billing.
 **Acceptance.** A student who has never seen it completes a session without instructions.
 

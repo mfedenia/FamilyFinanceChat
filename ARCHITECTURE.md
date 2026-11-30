@@ -14,7 +14,9 @@ Repository: https://github.com/mfedenia/FamilyFinanceChat
   Student ───┐          │ proxy (Caddy) :80/:443 — TLS, the only public entry     │
   Instructor ┼─HTTPS──► │   ├─ /          ──► OpenWebUI (own login)               │
   Maintainer ┘          │   ├─ /grading/  ──► Grading (basic auth at the proxy)   │
-                        │   └─ /grafana/  ──► Grafana (own login)                 │
+                        │   ├─ /grafana/  ──► Grafana (own login)                 │
+                        │   └─ /practice/ ──► avatar-app (OpenWebUI sign-in;      │
+                        │                     profile "avatar", off by default)   │
                         │                                                         │
                         │ OpenWebUI ◄──── Qdrant (internal)                       │
                         │   │  │  │    └──── Valkey/Redis (internal)              │
@@ -54,6 +56,7 @@ All services run on a shared bridge network `ai-net`.
 | `metrics-exporter` | custom FastAPI build | 8001 (`127.0.0.1`) | — | Probes OpenWebUI `/health` every 15s |
 | `grafana` | `grafana/grafana:13.2.5` | 3001 (`127.0.0.1`) | — | Dashboards at `/grafana/` and alerting, provisioned from `monitoring/grafana/provisioning/` (login: `admin` / `GRAFANA_ADMIN_PASSWORD`) |
 | `grading` | built from `grading_feature/Dockerfile` | none (via proxy at `/grading/`) | — | Grading dashboard: React frontend + FastAPI API in one container |
+| `avatar-app` | built from `liveavatar-gpt-live-demos/Dockerfile` (profile `avatar`) | none (via proxy at `/practice/`; metrics on 9464, internal) | — | Couple avatar meeting: two LiveAvatar avatars driven by GPT-Live; personas, sign-in and chat write-back via Open WebUI's REST API (`AVATAR_TRACK.md` §16, `SETUP.md` step 12) |
 
 **Key volume mounts:**
 - `/mnt/gcs/fin602 → /app/backend/data/uploads` — file uploads route to a GCS bucket mounted on the VM
@@ -62,6 +65,7 @@ All services run on a shared bridge network `ai-net`.
 - `/opt/prometheus/data → /prometheus` — 30-day time-series store
 - `/opt/grafana/data → /var/lib/grafana` — dashboard and datasource config
 - `grading-dashboard-data → /data` (named volume) — the grading service's extracted chat JSON
+- `avatar-transcripts → /data` (named volume) — the avatar meetings' JSON transcripts (text only)
 
 ---
 

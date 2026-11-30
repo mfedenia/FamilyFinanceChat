@@ -243,6 +243,49 @@ services:
       retries: 3
       start_period: 20s
 
+  # Couple avatar meeting (AVATAR_TRACK.md §16): two avatars, Tony and Antonella, at
+  # https://$PUBLIC_HOSTNAME/practice/, opened from Open WebUI's "Talk to the avatar" button.
+  # Off unless asked for: docker compose --profile avatar up -d --build avatar-app proxy
+  # Extension surface: A8 sidecar + A9 proxy route; Open WebUI is reached only through its
+  # public REST API (A7). Not published on the host: Caddy is the only way in. Metrics (9464)
+  # are scraped over ai-net and never routed. Secrets (LIVEAVATAR_API_KEY, OPENAI_API_KEY,
+  # OPENWEBUI_API_KEY = an admin's key) go in liveavatar-gpt-live-demos/.env. SETUP.md step 12.
+  avatar-app:
+    profiles: [avatar]
+    build:
+      context: ./liveavatar-gpt-live-demos
+      args:
+        VITE_BASE: /practice/
+    container_name: avatar-app
+    restart: unless-stopped
+    networks: [ai-net]
+    depends_on: [open-webui]
+    env_file:
+      - path: ./liveavatar-gpt-live-demos/.env
+        required: false
+    environment:
+      # Override the local-development values that file may carry.
+      - OPENWEBUI_BASE_URL=http://open-webui:8080
+      - AVATAR_AUTH=openwebui
+      - AVATAR_PERSONA_SOURCE=openwebui
+      - AVATAR_TUTOR_ENABLED=false
+      - AVATAR_METRICS_PORT=9464
+      - TRANSCRIPTS_DIR=/data/transcripts
+      # Tunable from the stack's .env.
+      - AVATAR_ENABLED=${AVATAR_ENABLED:-true}
+      - AVATAR_MAX_SESSION_MIN=${AVATAR_MAX_SESSION_MIN:-30}
+    volumes:
+      # Meeting transcripts (text only, student names): keep, back up with the rest of the data.
+      - avatar-transcripts:/data
+    # Long enough for the meetings in progress to be saved to Open WebUI on shutdown.
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:8787/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
   # Reverse proxy (A16): the only service published beyond localhost. TLS, path routing, and
   # the grading dashboard's login. Configuration: proxy/Caddyfile; setup: SETUP.md section 9.
   proxy:
@@ -270,6 +313,7 @@ services:
 volumes:
   redis-data:
   grading-dashboard-data:
+  avatar-transcripts:
   prometheus-data:
   grafana-data:
   caddy-data:

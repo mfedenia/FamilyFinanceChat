@@ -86,7 +86,12 @@ export type ServerMessage =
    * "backchannel", "greeting", ... Shown on the page for checking the routing.
    */
   | { type: "floor"; speaker: Speaker; why?: string }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string }
+  /**
+   * The server ended the meeting on purpose (AVATAR_MAX_SESSION_MIN reached;
+   * never sent when no limit is set). `message` is plain words for the page.
+   */
+  | { type: "ended"; reason: "time_limit"; message: string };
 
 /** Browser → server. */
 export type ClientMessage =

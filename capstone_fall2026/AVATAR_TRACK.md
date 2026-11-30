@@ -9,6 +9,8 @@
 **Governed by:** [`COMPATIBILITY_POLICY.md`](COMPATIBILITY_POLICY.md) — no exceptions
 **Implementation (November 2026):** provider chosen (LiveAvatar + GPT-Live). The bridge is
 being built as tasks **AV0–AV7**; see [§16](#16-implementation-the-gpt-live-avatar-bridge-av0av7).
+Since 2026-11-24 it is the **couple meeting** app in
+[`liveavatar-gpt-live-demos/`](../liveavatar-gpt-live-demos/) (§16.0).
 
 ---
 
@@ -251,7 +253,7 @@ Prices move quarterly and tiers are renamed frequently — re-derive from the pr
 pricing page at signup, and record the date you checked.
 
 **Non-negotiable controls from the first prototype, not after the first surprise:**
-per-session hard time cap (15 minutes, enforced server-side); per-student session quota;
+per-session hard time cap (30 minutes, enforced server-side); per-student session quota;
 a billing alert at 50% of the semester budget; sessions that terminate on disconnect rather
 than idling; and a kill switch that disables the feature without redeploying.
 
@@ -414,10 +416,43 @@ move quickly. Re-verify before making a commitment, and record the date you chec
 
 ## 16. Implementation: the GPT-Live avatar bridge (AV0–AV7)
 
-**Status:** in progress on branch `feat/avatar-bridge` · code in [`avatar_app/`](../avatar_app/)
-· started 2026-11-22.
+**Status:** in progress · code in [`liveavatar-gpt-live-demos/`](../liveavatar-gpt-live-demos/)
+(the couple meeting) · started 2026-11-22 in `avatar_app/`, merged into the couple app
+2026-11-24 (§16.0).
 **Numbering:** **AV** tasks are separate from the B1–B18 research tasks in
 [`PROJECT_PLAN.md`](PROJECT_PLAN.md) §7 and from the M1–M11 meetings in §8.
+
+### 16.0 The couple app replaces `avatar_app/` (2026-11-24)
+
+Two forks of the HeyGen demo grew in parallel: `avatar_app/` (AV0–AV2 and AV5a, one client
+avatar) and `liveavatar-gpt-live-demos/` (the FIN 602 **couple meeting**: Tony and Antonella
+Beckham as two avatars with floor control, transcripts, Open WebUI knowledge, chat write-back
+and the "Talk to the avatar" button). They were merged into the couple app, and `avatar_app/`
+was deleted; it can be recovered from git history at `e949928`. The one-person meeting was
+dropped by decision. What moved and what was added:
+
+- **Deployed mode is off by default**, so local `pnpm dev` behaves as before
+  (`server/src/config.ts` → `deploy`; the compose service turns it on). The switches are
+  `AVATAR_AUTH`, `AVATAR_PERSONA_SOURCE`, `AVATAR_ENABLED`, `AVATAR_MAX_SESSION_MIN`,
+  `AVATAR_METRICS_PORT` and `AVATAR_TUTOR_ENABLED`.
+- **Entry:** Open WebUI's "Talk to the avatar" Filter and Action (surfaces A2/A4) open
+  `/practice/?family=beckham#owui_token=…`. The page sends `family` and the student's token
+  to `POST /api/couple/start`.
+- **Personas (AV2, reworked):** each spouse is its own Open WebUI preset,
+  `family-<id>-tony` and `family-<id>-antonella`, with its own system prompt and knowledge.
+  - They are read with the admin `OPENWEBUI_API_KEY` (`GET /api/v1/models/model?id=`), after
+    checking with the **student's** token that the student can read `family-<id>`.
+  - `pnpm openwebui:setup` creates both, but only when they are missing, so a professor's
+    edits survive a re-run.
+  - The tag-based `models/all` loader of `avatar_app/` is gone.
+- **Login (AV3):** `auth.ts` and `ticket.ts`, as specified below. API keys and pending
+  accounts are refused, and only the student who started a meeting can stop it.
+- **Guardrails (AV5a, ported):** kill switch, a time limit with a spoken wrap-up from the
+  spouse holding the floor, plain-words errors, and metrics on port 9464.
+- **Service (AV6):** `liveavatar-gpt-live-demos/Dockerfile`, the compose service
+  `avatar-app` (profile `avatar`), the Caddy route `/practice/`, and a Prometheus job.
+- **Cost:** a couple meeting runs **two** LiveAvatar and two GPT-Live sessions, about
+  **$0.28 per student-minute**, plus one Decisions API call per adviser turn.
 
 ### 16.1 What was decided, and what it replaces
 
@@ -437,7 +472,8 @@ move quickly. Re-verify before making a commitment, and record the date you chec
   Python. A rewrite would cost about a week and gain nothing.
 - **Scope of this track is the bridge (the backend).** The student-facing page, the consent
   screen (B2/B11), the entry button inside Open WebUI (§14 Q5) and grading changes are
-  separate work. `avatar_app/web/` is a developer test harness only.
+  separate work. (`avatar_app/web/` was a developer test harness only; the couple app's page
+  is now the student-facing one.)
 
 ```
 Student browser ──mic audio──▶ BRIDGE ──▶ GPT-Live (listens, thinks, talks back)
@@ -466,15 +502,15 @@ work: every test session costs money.
 
 | ID | Task | Depends on | Estimate | Status |
 |---|---|---|---|---|
-| AV0 | Import the HeyGen demo, pinned | — | ½ day | **Done** |
-| AV1 | Remove the tutor logic | AV0 | ½–1 day | **Done** (a human-spoken conversation is still to be run) |
-| AV5a | Guardrails that need no identity | AV1 | ~6 h | **Done** (Prometheus scrape job comes with AV6) |
-| AV2 | Persona loader | AV1 | 1 day | **Done** (Open WebUI source tested against a stand-in, not the real stack) |
-| AV3 | Login check + WebSocket ticket | AV1 | 1 day | Not started |
+| AV0 | Import the HeyGen demo, pinned | — | ½ day | **Done** (superseded by the couple app's import, §16.0) |
+| AV1 | Remove the tutor logic | AV0 | ½–1 day | **Superseded:** the couple app keeps the tutor page, switched off when deployed (`AVATAR_TUTOR_ENABLED=false`) |
+| AV5a | Guardrails that need no identity | AV1 | ~6 h | **Done**, ported to the couple app 2026-11-24 |
+| AV2 | Persona loader | AV1 | 1 day | **Done**, reworked as per-spouse presets per family (§16.0). Tested against a stand-in, not the real stack |
+| AV3 | Login check + WebSocket ticket | AV1 | 1 day | **Done** 2026-11-24. Tested against a stand-in; the real token hand-over is still to be checked |
 | AV5b | Per-student daily minutes | AV3 | ~2 h | Not started |
-| AV4 | Transcript write-back to Open WebUI | AV3 | 1–1½ days | Not started |
-| AV6 | Container, compose service, Caddy route | AV3, AV5a | 1 day | Not started |
-| AV7 | Tests and CI | all | 1 day | Not started |
+| AV4 | Transcript write-back to Open WebUI | AV3 | 1–1½ days | **Mostly done** (Park, `e281f01`): saved when the meeting ends, not after each turn |
+| AV6 | Container, compose service, Caddy route | AV3, AV5a | 1 day | **Done** 2026-11-24. The image has not been built yet |
+| AV7 | Tests and CI | all | 1 day | **Partly done:** unit and stand-in tests plus a CI job. No contract test against a real Open WebUI yet |
 
 Total: about 7–8 working days. After AV1, AV2, AV3 and AV5a are independent and can be
 split between two people.
@@ -487,7 +523,7 @@ timestamps. B2 (consent) must still be signed off **before any real student sess
 
 #### AV0 · Import the demo, pinned — ½ day · **Done**
 **Why.** Every later change should be a reviewable diff against upstream, not a mystery.
-**Steps.** Copy the demo verbatim into `avatar_app/` at commit
+**Steps.** Copy the demo verbatim into `avatar_app/` (since deleted, §16.0) at commit
 `daa8cc92ab34c75c0bbed201c94fb98360da2179`, keep its MIT `LICENSE`, install with the
 pinned pnpm (`corepack pnpm install --frozen-lockfile`), typecheck.
 **Acceptance.** Installs and typechecks unmodified ✅ (commit `4ad6924`). Live sessions
@@ -527,7 +563,7 @@ the extra starts fail with the generic message.
 **What was built.**
 - **Kill switch:** `AVATAR_ENABLED=false` refuses new sessions (HTTP 503, *"Practice
   sessions are turned off right now."*). It is checked before anything that costs money.
-- **Hard cap:** `AVATAR_MAX_SESSION_MIN` (default 15, fractions allowed for tests).
+- **Hard cap:** `AVATAR_MAX_SESSION_MIN` (default 30, fractions allowed for tests).
   - About one minute before the cap (half the cap when it is very short), an instructions
     append asks the client to wrap up in character.
   - At the cap the server sends the page an `ended` message with a plain-words reason,
@@ -551,7 +587,7 @@ the extra starts fail with the generic message.
   - the session ended at exactly 30 s, with `time_limit` counted and 30 billed seconds
     recorded.
 - **Moved to AV6:** the Prometheus scrape job (the container does not exist yet).
-**Measured lessons, now in `avatar_app/AGENTS.md`.**
+**Measured lessons, now in `liveavatar-gpt-live-demos/AGENTS.md`.**
 1. A wrap-up worded *"at the next natural pause"* was accepted but **never spoken** while
    the advisor was quiet. GPT-Live speaks unprompted only when told to speak now, as the
    upstream team found with the greeting.
@@ -686,7 +722,7 @@ redeploy. Refuse a start over quota with a clear message.
   CI without paying.
 - **Contract test:** a test against the real Open WebUI test stack for the AV4 chat
   document.
-- **CI job:** a typecheck-and-test job for `avatar_app/`.
+- **CI job:** a typecheck-and-test job for the app (done: `.github/workflows/avatar-app.yml`).
 **Acceptance.** CI is green with no real API keys. Bumping the Open WebUI test stack to a
 new tag re-runs the contract test.
 
@@ -696,22 +732,28 @@ new tag re-runs the contract test.
 |---|---|---|
 | `LIVEAVATAR_API_KEY`, `LIVEAVATAR_AVATAR_ID` | AV0 | Avatar service |
 | `OPENAI_API_KEY`, `GPT_LIVE_MODEL`, `GPT_LIVE_VOICE` | AV0 | Voice model (`GPT_LIVE_MODEL` defaults to `gpt-live-1`) |
-| `AVATAR_ENABLED`, `AVATAR_MAX_SESSION_MIN` | AV5a | Kill switch and per-session time limit |
-| `AVATAR_METRICS_PORT` (9464) | AV5a | Internal Prometheus port, never routed by Caddy |
-| `AVATAR_PERSONA_SOURCE`, `AVATAR_PERSONA_DIR`, `AVATAR_PERSONA_TAG` | AV2 | Where personas come from |
+| `AVATAR_ENABLED`, `AVATAR_MAX_SESSION_MIN` | AV5a | Kill switch and per-meeting time limit (compose: on, 30 min; local default: no limit) |
+| `AVATAR_METRICS_PORT` | AV5a | Internal Prometheus port (compose: 9464; local default 0 = off), never routed by Caddy |
+| `AVATAR_PERSONA_SOURCE` (`openwebui` / `file`), `FAMILY_MODEL_PREFIX` (`family-`) | AV2 | Where personas come from (`AVATAR_PERSONA_DIR` and `AVATAR_PERSONA_TAG` were removed with `avatar_app/`) |
 | `OPENWEBUI_BASE_URL` (`http://open-webui:8080`), `OPENWEBUI_API_KEY` (admin) | AV2 | Reading persona models. Same names as the grading service |
-| `AVATAR_TICKET_SECRET` | AV3 | WebSocket ticket signing |
+| `AVATAR_AUTH` (`openwebui` / `none`) | AV3 | Require a signed-in Open WebUI student |
+| `AVATAR_TICKET_SECRET` | AV3 | Optional WebSocket ticket key (unset = random per process) |
+| `AVATAR_TUTOR_ENABLED` | — | The upstream tutor page (compose: off) |
 | `AVATAR_DAILY_MIN_PER_STUDENT`, `REDIS_URL` | AV5b | Per-student quota in Valkey |
 
 ### 16.5 Open items that could change the plan
 
 1. **Are the Open WebUI endpoints we use documented?** We use `auths/`, `chats/new`,
-   `chats/{id}` and `models/all`. They are in the auto-generated API reference, not the
+   `models/model`, `knowledge/…`, `files/…/data/content` and `retrieval/query/collection`. They are in the auto-generated API reference, not the
    hand-written docs. That is the same standing as the grader's `chats/all/db`, which the
    policy accepts under A7. All of them are confined to `openwebui.ts`.
-   - `models/all` needs an **admin** key held by the bridge. Ask the instructor whether
-     that is acceptable, or whether personas should stay in files.
-2. **Does the Open WebUI login reach `/practice/`, and is it stable for 15 minutes?** (AV3)
+   - Reading the spouse presets' system prompts needs an **admin** key held by the app,
+     because Open WebUI strips `params` for read-only users. Ask the instructor whether that
+     is acceptable, or whether personas should stay in files.
+2. **Does the Open WebUI login reach `/practice/`?** (AV3) The button hands the token over
+   in the URL fragment, with Open WebUI's `token` cookie as the fallback. Neither has been
+   verified on the real stack yet. The token is checked only at start, so it expiring
+   mid-meeting does not matter.
 3. **Does the grader recognise spoken questions?** (AV4)
 4. **Latency through the extra hop on the VM.** The audio path is browser → VM → OpenAI and
    VM → LiveAvatar. Measure it against the §5 budget once AV6 is deployed.

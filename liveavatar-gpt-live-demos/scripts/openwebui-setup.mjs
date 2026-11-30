@@ -12,6 +12,13 @@
  *      a text-chat role-play of both spouses, built from
  *      server/prompts/couple/{tony,antonella}.md, readable by every user,
  *      with both functions attached. Chatting with it shows the banner.
+ *   3. creates (only when missing) the avatar's two spouse presets
+ *      `family-beckham-tony` and `family-beckham-antonella`: one system
+ *      prompt each, inactive and private, read by the deployed avatar app
+ *      (AVATAR_PERSONA_SOURCE=openwebui). `--reset-personas` overwrites them
+ *      from server/prompts/couple/*.md.
+ *
+ * Deployed: AVATAR_APP_URL=https://<PUBLIC_HOSTNAME>/practice
  *
  * Safe to re-run. Settings (this folder's .env or the environment):
  *   OPENWEBUI_BASE_URL    default http://localhost:3000
@@ -23,7 +30,8 @@
  *                         default http://localhost:5173
  *
  * Note: OPENWEBUI_BASE_URL + OPENWEBUI_API_KEY alone do not switch the
- * avatar's personas to Open WebUI; that needs COUPLE_OPENWEBUI_MODEL_* too.
+ * avatar's personas to Open WebUI; that needs AVATAR_PERSONA_SOURCE=openwebui
+ * (the deployed service sets it) or, locally, COUPLE_OPENWEBUI_MODEL_*.
  */
 
 import { readFileSync } from "node:fs";
@@ -190,10 +198,57 @@ async function installModel() {
   console.log(`✓ model "${COUPLE.name}" (${MODEL_ID}) ${exists ? "updated" : "created"} on ${BASE_MODEL}`);
 }
 
+/**
+ * The avatar's two spouse presets, `family-beckham-tony` and
+ * `family-beckham-antonella`: one system prompt each (the spoken persona from
+ * server/prompts/couple/<name>.md), read by the avatar app when it runs with
+ * AVATAR_PERSONA_SOURCE=openwebui and is opened for ?family=beckham. Attach
+ * knowledge to either one in Workspace → Models for that spouse's records.
+ *
+ * Inactive and shared with nobody, so students never see them in the model
+ * menu; the avatar app reads them with OPENWEBUI_API_KEY (an admin's).
+ * Created only when missing: a professor's edits survive a re-run unless
+ * --reset-personas is given.
+ */
+async function installSpouseModels() {
+  const reset = process.argv.includes("--reset-personas");
+  for (const m of COUPLE.members) {
+    const id = `${MODEL_ID}-${m.name.toLowerCase()}`;
+    const existing = await api("GET", `/api/v1/models/model?id=${encodeURIComponent(id)}`);
+    const exists = existing.ok && existing.data?.id === id;
+    if (exists && !reset) {
+      console.log(`✓ avatar persona "${id}" kept as it is (edit it in Workspace → Models; --reset-personas overwrites it)`);
+      continue;
+    }
+    const form = {
+      id,
+      base_model_id: BASE_MODEL,
+      name: `${COUPLE.name}: ${m.name} (avatar persona)`,
+      meta: {
+        description:
+          `${m.fullName}'s persona for the spoken couple meeting (the avatar). Its system prompt is what ` +
+          `${m.name} knows and how ${m.name} talks; knowledge attached here is ${m.name}'s own records. ` +
+          `Not a chat model: students use "${COUPLE.name}".`,
+        profile_image_url: "/static/favicon.png",
+        tags: [{ name: "avatar" }],
+      },
+      params: { system: readFileSync(join(ROOT, "server", "prompts", "couple", m.file), "utf8").trim() },
+      access_grants: [],
+      is_active: false,
+    };
+    const r = exists
+      ? await api("POST", "/api/v1/models/model/update", form)
+      : await api("POST", "/api/v1/models/create", form);
+    if (!r.ok) fail(`saving model ${id} failed (${r.status}): ${JSON.stringify(r.data)}`);
+    console.log(`✓ avatar persona "${id}" ${exists ? "reset from the local file" : "created"}`);
+  }
+}
+
 await login();
 await installFunction(BANNER_FILTER_ID, "Avatar banner", "Large 'Talk to them face to face' banner on each family reply.");
 await installFunction(ACTION_ID, "Talk with avatar", "Opens the spoken avatar meeting for the family you are chatting with.");
 await installModel();
+await installSpouseModels();
 // Open WebUI caches the model list in memory; re-list so the cache picks up
 // the new filterIds/actionIds now rather than on the next browser load.
 await api("GET", "/api/models");

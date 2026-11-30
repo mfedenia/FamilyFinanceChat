@@ -18,6 +18,23 @@ try {
 const env = (name: string, fallback = ""): string =>
   process.env[name] ?? fallback;
 
+/** Non-negative number, or the fallback when unset/invalid. Fractions allowed. */
+const num = (name: string, fallback: number): number => {
+  const raw = env(name, "").trim();
+  const value = Number(raw);
+  return raw !== "" && Number.isFinite(value) && value >= 0 ? value : fallback;
+};
+
+/** "false", "0", "no", "off" → false; anything else → true; unset → fallback. */
+const bool = (name: string, fallback: boolean): boolean => {
+  const raw = env(name, "").trim().toLowerCase();
+  if (!raw) return fallback;
+  return !["false", "0", "no", "off"].includes(raw);
+};
+
+export type AuthMode = "none" | "openwebui";
+export type PersonaSourceKind = "file" | "openwebui";
+
 export const config = {
   port: Number(env("PORT", "8787")),
 
@@ -114,6 +131,45 @@ export const config = {
   },
 
   /**
+   * Deployed mode (the compose service at /practice/ sets all of these).
+   * Every default keeps local `pnpm dev` behaving exactly as before: no
+   * login, personas as above, no time limit, no metrics port, tutor on,
+   * upstream errors shown verbatim.
+   */
+  deploy: {
+    /**
+     * "openwebui": /api/couple/start requires a signed-in Open WebUI student
+     * (auth.ts) and the meeting websocket requires a ticket (ticket.ts).
+     * "none" (default): anyone who can reach the server can start a meeting.
+     */
+    auth: (env("AVATAR_AUTH", "none").trim().toLowerCase() === "openwebui" ? "openwebui" : "none") as AuthMode,
+    /**
+     * "openwebui": each meeting's personas are the spouse model presets of
+     * the family the page was opened for (?family=<id> → family-<id>-tony,
+     * family-<id>-antonella). "file" (default): the behaviour above
+     * (COUPLE_OPENWEBUI_MODEL_* when all set, else server/prompts/couple/).
+     */
+    personaSource: (env("AVATAR_PERSONA_SOURCE", "file").trim().toLowerCase() === "openwebui"
+      ? "openwebui"
+      : "file") as PersonaSourceKind,
+    /** Family model ids are this prefix + the family id (matches the Action's MODEL_PREFIX valve). */
+    familyPrefix: env("FAMILY_MODEL_PREFIX", "family-"),
+    /** Kill switch: AVATAR_ENABLED=false refuses every new meeting before anything bills. */
+    enabled: bool("AVATAR_ENABLED", true),
+    /** Hard cap per meeting, in minutes (fractions allowed, for tests). 0/unset = no cap. */
+    maxSessionMin: num("AVATAR_MAX_SESSION_MIN", 0),
+    /** Prometheus metrics on their own port (metrics.ts). 0/unset = off. */
+    metricsPort: num("AVATAR_METRICS_PORT", 0),
+    /** The original Japanese-tutor demo (tutor.html, /api/session/start). */
+    tutorEnabled: bool("AVATAR_TUTOR_ENABLED", true),
+    /**
+     * HMAC key for websocket tickets. Unset = a random key per process,
+     * which is enough: the same process mints and checks every ticket.
+     */
+    ticketSecret: env("AVATAR_TICKET_SECRET"),
+  },
+
+  /**
    * GPT-Live's spoken acknowledgement on a delegated turn ("hmm, let me
    * think…"): how long it waits for our answer before saying one, 0–800 ms.
    * Unset = the API default (0: acknowledge at once).
@@ -131,5 +187,11 @@ export function missingConfig(): string[] {
     ["LIVEAVATAR_API_KEY", config.liveavatar.apiKey],
     ["OPENAI_API_KEY", config.gptlive.apiKey],
   ];
+  if (config.deploy.auth === "openwebui" || config.deploy.personaSource === "openwebui") {
+    required.push(["OPENWEBUI_BASE_URL", config.openwebui.baseUrl]);
+  }
+  if (config.deploy.personaSource === "openwebui") {
+    required.push(["OPENWEBUI_API_KEY", config.openwebui.apiKey]);
+  }
   return required.filter(([, value]) => !value).map(([name]) => name);
 }

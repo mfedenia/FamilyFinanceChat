@@ -6,6 +6,7 @@
 import type { Speaker, Turn } from "../../shared/messages";
 import { joinAvatarRoom, type AvatarRoom } from "./livekitRoom";
 import { startMicCapture, type MicCapture } from "./micCapture";
+import { appUrl } from "./base";
 import { openSessionSocket, type SessionSocket } from "./socket";
 
 const WHO: Speaker[] = ["tony", "antonella"];
@@ -187,7 +188,7 @@ async function start(): Promise<void> {
 
   let started: StartResponse;
   try {
-    const response = await fetch("/api/couple/start", {
+    const response = await fetch(appUrl("/api/couple/start"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ family, openwebui_token: openWebUIToken() }),
@@ -247,6 +248,7 @@ async function start(): Promise<void> {
     onFloor: showFloor,
     onInterrupted: (speaker) => (speaker ? lastLineOf[speaker] : lastSpouseLine)?.classList.add("interrupted"),
     onError: (message) => setStatus(message, "error"),
+    onEnded: (message) => void stop(message),
     onClose: () => {
       if (!stopping) void stop("the meeting ended");
     },
@@ -304,10 +306,10 @@ function setMuted(muted: boolean): void {
 /** Ends the meeting; resolves to the Open WebUI chat it was saved as, if any. */
 async function endOnServer(id: string): Promise<string | null> {
   try {
-    const response = await fetch("/api/session/stop", {
+    const response = await fetch(appUrl("/api/session/stop"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: id }),
+      body: JSON.stringify({ session_id: id, openwebui_token: openWebUIToken() }),
     });
     if (response.status !== 200) return null;
     const body = (await response.json()) as { openwebui_chat_id?: string | null };
@@ -321,8 +323,8 @@ async function endOnServer(id: string): Promise<string | null> {
 window.addEventListener("pagehide", () => {
   if (!sessionId) return;
   navigator.sendBeacon?.(
-    "/api/session/stop",
-    new Blob([JSON.stringify({ session_id: sessionId })], { type: "application/json" }),
+    appUrl("/api/session/stop"),
+    new Blob([JSON.stringify({ session_id: sessionId, openwebui_token: openWebUIToken() })], { type: "application/json" }),
   );
 });
 

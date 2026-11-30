@@ -1,11 +1,14 @@
 /**
- * AV5a — Prometheus metrics for the bridge.
+ * AV5a — Prometheus metrics for the avatar app (ported from avatar_app/).
  *
- * Served on a SEPARATE port (AVATAR_METRICS_PORT, default 9464) by its own
- * tiny HTTP server, never on the main port: Caddy routes /practice/* to the
- * main port, so metrics are internal by construction rather than by a proxy
- * rule someone could forget. Prometheus scrapes `avatar-app:9464` over ai-net
- * (wired up in AV6).
+ * Served on a SEPARATE port (AVATAR_METRICS_PORT; 0 = off, the local default;
+ * the compose service sets 9464) by its own tiny HTTP server, never on the
+ * main port: Caddy routes /practice/* to the main port, so metrics are
+ * internal by construction rather than by a proxy rule someone could forget.
+ * Prometheus scrapes `avatar-app:9464` over ai-net.
+ *
+ * A couple meeting counts as ONE session here, although it bills two
+ * LiveAvatar sessions and two GPT-Live sessions.
  *
  * Hand-written exposition format instead of prom-client: five metrics do not
  * justify a dependency, and the upstream code is deliberately dependency-light.
@@ -90,9 +93,9 @@ const readySeconds = new Histogram(
 export type StartFailureReason =
   | "disabled"
   | "not_configured"
+  | "unauthenticated"
+  | "forbidden"
   | "bad_request"
-  | "persona_not_found"
-  | "persona_invalid"
   | "persona_unavailable"
   | "upstream";
 

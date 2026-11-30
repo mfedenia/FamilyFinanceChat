@@ -19,6 +19,13 @@ scrape_configs:
     static_configs:
       - targets: ["otel-collector:8889"]
 
+  # Couple avatar meeting (compose profile "avatar"): sessions, refusals, billed seconds.
+  # When the profile is off this target is simply down; no alert rule watches `up`, so
+  # nothing fires.
+  - job_name: "avatar-app"
+    static_configs:
+      - targets: ["avatar-app:9464"]
+
   # Filter Functions push chat metrics here; honor_labels keeps the pushed job/instance labels.
   - job_name: "pushgateway"
     honor_labels: true

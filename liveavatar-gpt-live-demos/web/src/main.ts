@@ -16,6 +16,7 @@ import type { Turn } from "../../shared/messages";
 import { joinAvatarRoom, type AvatarRoom } from "./livekitRoom";
 import { startMicCapture, type MicCapture } from "./micCapture";
 import { createOverlays } from "./overlays/index";
+import { appUrl } from "./base";
 import { openSessionSocket, type SessionSocket } from "./socket";
 
 const video = document.getElementById("video") as HTMLVideoElement;
@@ -235,7 +236,7 @@ async function start(): Promise<void> {
     error?: string;
   };
   try {
-    const response = await fetch("/api/session/start", { method: "POST" });
+    const response = await fetch(appUrl("/api/session/start"), { method: "POST" });
     started = (await response.json()) as typeof started;
     if (!response.ok) throw new Error(started.error ?? "could not start a session");
   } catch (err) {
@@ -337,7 +338,7 @@ async function stop(reason?: string, kind: StatusKind = "idle"): Promise<void> {
 
 async function endOnServer(id: string): Promise<void> {
   try {
-    await fetch("/api/session/stop", {
+    await fetch(appUrl("/api/session/stop"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ session_id: id }),
@@ -353,7 +354,7 @@ async function endOnServer(id: string): Promise<void> {
 window.addEventListener("pagehide", () => {
   if (!sessionId) return;
   navigator.sendBeacon?.(
-    "/api/session/stop",
+    appUrl("/api/session/stop"),
     new Blob([JSON.stringify({ session_id: sessionId })], { type: "application/json" }),
   );
 });

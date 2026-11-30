@@ -4,7 +4,10 @@
  * (COMPATIBILITY_POLICY). Endpoints checked against Open WebUI v0.13.4 source.
  *
  *  1. Personas: each spouse's model preset (Workspace → Models). Its system
- *     prompt (`params.system`) is the spouse's persona.
+ *     prompt (`params.system`) is the spouse's persona. Deployed, the presets
+ *     follow the family the page was opened for (spousePresets).
+ *  0. Sign-in (deployed mode, auth.ts): whoAmI + canReadModel, both with the
+ *     student's own token.
  *  2. Knowledge (step 1): the knowledge bases and files attached to that
  *     preset (`meta.knowledge`, the same list the chat pipeline reads). Their
  *     text is loaded once, at meeting start, into the spouse's startup
@@ -126,16 +129,33 @@ function localPersona(who: Speaker): string {
   return readFileSync(fileURLToPath(new URL(`../prompts/couple/${who}.md`, import.meta.url)), "utf8").trim();
 }
 
-/** Both personas and their knowledge: from Open WebUI when configured, else the local files. */
-export async function loadPersonas(): Promise<Personas> {
-  if (!openWebUIConfigured()) {
+/**
+ * The two spouse presets for a family (deployed mode, AVATAR_PERSONA_SOURCE=
+ * openwebui): family model `family-beckham` → `family-beckham-tony` and
+ * `family-beckham-antonella`, each with its own system prompt and knowledge.
+ * scripts/openwebui-setup.mjs creates them.
+ */
+export function spousePresets(familyModel: string): Record<Speaker, string> {
+  return { tony: `${familyModel}-tony`, antonella: `${familyModel}-antonella` };
+}
+
+/**
+ * Both personas and their knowledge. `presets` given (deployed mode): those
+ * two Open WebUI presets. Otherwise as before: the COUPLE_OPENWEBUI_MODEL_*
+ * presets when configured, else the local files.
+ */
+export async function loadPersonas(presets?: Record<Speaker, string>): Promise<Personas> {
+  if (!presets && !openWebUIConfigured()) {
     return {
       text: { tony: localPersona("tony"), antonella: localPersona("antonella") },
       knowledge: { tony: NO_KNOWLEDGE, antonella: NO_KNOWLEDGE },
       source: "local files",
     };
   }
-  const { tonyModel, antonellaModel } = config.openwebui;
+  const { tony: tonyModel, antonella: antonellaModel } = presets ?? {
+    tony: config.openwebui.tonyModel,
+    antonella: config.openwebui.antonellaModel,
+  };
   const [tony, antonella] = await Promise.all([fetchPreset(tonyModel), fetchPreset(antonellaModel)]);
   const [tonyKnowledge, antonellaKnowledge] = await Promise.all([
     loadKnowledge(tony.knowledge),
@@ -269,6 +289,8 @@ export interface OpenWebUIUser {
   id: string;
   name: string;
   email: string;
+  /** "admin" | "user" | "pending" (an account an admin has not approved yet). */
+  role?: string;
 }
 
 /**
@@ -283,7 +305,26 @@ export async function whoAmI(token: string): Promise<OpenWebUIUser | null> {
   if (!r.ok || typeof r.data?.id !== "string") {
     throw new Error(`Open WebUI did not accept the student's sign-in (HTTP ${r.status}) — sign in to Open WebUI again`);
   }
-  return { id: r.data.id, name: String(r.data.name ?? ""), email: String(r.data.email ?? "") };
+  return {
+    id: r.data.id,
+    name: String(r.data.name ?? ""),
+    email: String(r.data.email ?? ""),
+    ...(typeof r.data.role === "string" ? { role: r.data.role } : {}),
+  };
+}
+
+/**
+ * Can this student open this family? Asked with the STUDENT's token, so Open
+ * WebUI's own access control decides: a model the student cannot read comes
+ * back 403/404 (0.13) or `null` (older). Only `id` is looked at — Open WebUI
+ * strips the system prompt for read-only users, which is why personas are
+ * read with OPENWEBUI_API_KEY instead.
+ */
+export async function canReadModel(token: string, modelId: string): Promise<boolean> {
+  const r = await owui(`/api/v1/models/model?id=${encodeURIComponent(modelId)}`, { token });
+  if (r.ok) return r.data?.id === modelId;
+  if (r.status === 401 || r.status === 403 || r.status === 404) return false;
+  throw new Error(`Open WebUI model "${modelId}" → HTTP ${r.status}: ${r.text.slice(0, 200)}`);
 }
 
 /** Save a chat document under the token's owner; returns the new chat id. */
