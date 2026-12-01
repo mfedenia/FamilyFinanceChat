@@ -26,7 +26,12 @@ export function openSessionSocket(
   handlers: SessionSocketHandlers,
 ): SessionSocket {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}${wsPath}`);
+  const fullPath =
+  `${import.meta.env.BASE_URL}${wsPath.replace(/^\/+/, "")}`;
+
+  const ws = new WebSocket(
+    `${proto}://${location.host}${fullPath}`
+  );
   let closedByUs = false;
 
   ws.onmessage = (event: MessageEvent<string>) => {

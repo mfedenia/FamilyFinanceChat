@@ -74,10 +74,12 @@ const STUDENT_DROPPED = "The connection to the practice client dropped. Please s
 
 export interface SessionOptions {
   persona: GptLivePersona & { id: string; name: string };
+  studentId: string;
   /** Hard cap on session length (AV5a). */
   maxSessionMs: number;
   /** When the student pressed start — the zero point for the ready metric. */
   requestStartedAt: number;
+  persistTurn?: (turn: Turn) => Promise<void>;
 }
 
 export class Session implements GptLiveEvents {
@@ -90,6 +92,7 @@ export class Session implements GptLiveEvents {
   private lastAudioAt: number | null = null;
   private lastInterruptAt: number | null = null;
   private interruptWatch: NodeJS.Timeout | null = null;
+  private turnWriteQueue: Promise<void> = Promise.resolve();
   /** Bumped by mic frames — the idle watchdog's only liveness signal. */
   lastActivityAt = Date.now();
   readonly startedAt = Date.now();
@@ -103,6 +106,10 @@ export class Session implements GptLiveEvents {
   // ── Time limit state ──
   private wrapUpTimer: NodeJS.Timeout | null = null;
   private limitTimer: NodeJS.Timeout | null = null;
+
+  get studentId(): string {
+  return this.options.studentId;
+  }
 
   constructor(
     readonly sessionId: string,
@@ -157,6 +164,9 @@ export class Session implements GptLiveEvents {
     if (ws && (ws.readyState === ws.OPEN || ws.readyState === ws.CONNECTING)) {
       ws.close(1000, "session ended");
     }
+    // B13 — Finish saving all queued transcript turns before
+    // considering the session fully stopped.
+    await this.turnWriteQueue;
   }
 
   /**
@@ -201,11 +211,29 @@ export class Session implements GptLiveEvents {
   }
 
   onTurn(turn: Turn): void {
-    // AV4 hooks transcript capture in here: finished turns are what gets
-    // written back to Open WebUI.
+    // Continue sending transcript updates to the frontend.
     this.emit({ type: "turn", ...turn });
-    if (turn.role === "user") this.lastUserActivityAt = Date.now();
+
+    if (turn.role === "user") {
+      this.lastUserActivityAt = Date.now();
+    }
+
+    // Only save finalized turns.
+    const persistTurn = this.options.persistTurn;
+    if (!turn.done || !persistTurn) return;
+
+    // Save sequentially so messages remain in order.
+    this.turnWriteQueue = this.turnWriteQueue
+      .then(() => persistTurn(turn))
+      .catch((error: unknown) => {
+        this.log(
+          `Transcript write-back failed: ${
+            error instanceof Error ? error.message : "unknown error"
+          }`,
+        );
+      });
   }
+
 
   onUserTurnStarted(): void {
     this.lastUserActivityAt = Date.now();

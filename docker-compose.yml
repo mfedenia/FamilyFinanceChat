@@ -243,6 +243,30 @@ services:
       retries: 3
       start_period: 20s
 
+    # AI avatar practice interface
+  avatar:
+    build:
+      context: ./avatar_app
+      dockerfile: Dockerfile
+    container_name: avatar
+    restart: unless-stopped
+    networks: [ai-net]
+    depends_on:
+      - open-webui
+    env_file:
+      - ./avatar_app/.env
+    environment:
+      - PORT=8787
+      - OPENWEBUI_BASE_URL=http://open-webui:8080
+      - AVATAR_PERSONA_SOURCE=openwebui
+      - AVATAR_PERSONA_TAG=family
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
   # Reverse proxy (A16): the only service published beyond localhost. TLS, path routing, and
   # the grading dashboard's login. Configuration: proxy/Caddyfile; setup: SETUP.md section 9.
   proxy:

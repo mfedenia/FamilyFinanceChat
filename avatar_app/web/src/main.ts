@@ -31,12 +31,14 @@ const loaderLabel = document.getElementById("loader-label") as HTMLSpanElement;
 const micBtn = document.getElementById("mic") as HTMLButtonElement;
 const personaSelect = document.getElementById("persona") as HTMLSelectElement;
 const hintEl = document.getElementById("hint") as HTMLSpanElement;
+const apiPath = (path: string) =>
+  `${import.meta.env.BASE_URL}${path.replace(/^\/+/, "")}`;
 
 // ── persona picker (AV2) ──────────────────────────────────────────────────────
 
 async function loadPersonas(): Promise<void> {
   try {
-    const response = await fetch("/api/personas");
+    const response = await fetch(apiPath("/api/personas"));
     const body = (await response.json()) as {
       personas?: { id: string; name: string }[];
       error?: string;
@@ -272,7 +274,7 @@ async function start(): Promise<void> {
     error?: string;
   };
   try {
-    const response = await fetch("/api/session/start", {
+    const response = await fetch(apiPath("/api/session/start"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ persona_id: personaSelect.value }),
@@ -382,7 +384,7 @@ async function stop(reason?: string, kind: StatusKind = "idle"): Promise<void> {
 
 async function endOnServer(id: string): Promise<void> {
   try {
-    await fetch("/api/session/stop", {
+    await fetch(apiPath("/api/session/stop"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ session_id: id }),
@@ -398,7 +400,7 @@ async function endOnServer(id: string): Promise<void> {
 window.addEventListener("pagehide", () => {
   if (!sessionId) return;
   navigator.sendBeacon?.(
-    "/api/session/stop",
+    apiPath("/api/session/stop"),
     new Blob([JSON.stringify({ session_id: sessionId })], { type: "application/json" }),
   );
 });
