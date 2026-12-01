@@ -126,25 +126,60 @@ function localPersona(who: Speaker): string {
   return readFileSync(fileURLToPath(new URL(`../prompts/couple/${who}.md`, import.meta.url)), "utf8").trim();
 }
 
-/** Both personas and their knowledge: from Open WebUI when configured, else the local files. */
-export async function loadPersonas(): Promise<Personas> {
-  if (!openWebUIConfigured()) {
+/**
+ * Fetch only `meta.knowledge` from a preset (e.g. `family-beckham`). Returns []
+ * if the preset does not exist or cannot be reached, so local dev without that
+ * preset still starts cleanly.
+ */
+async function fetchPresetKnowledgeRefs(modelId: string): Promise<KnowledgeRef[]> {
+  try {
+    const r = await owui(`/api/v1/models/model?id=${encodeURIComponent(modelId)}`);
+    if (!r.ok || !r.data?.id) {
+      console.warn(`[openwebui] family preset "${modelId}" not found (HTTP ${r.status}) — running without Open WebUI knowledge`);
+      return [];
+    }
+    return Array.isArray(r.data.meta?.knowledge) ? (r.data.meta.knowledge as KnowledgeRef[]) : [];
+  } catch (err) {
+    console.warn(`[openwebui] could not read knowledge from "${modelId}": ${err instanceof Error ? err.message : err}`);
+    return [];
+  }
+}
+
+/**
+ * Both personas and their knowledge:
+ *  - All four env vars set → per-spouse Open WebUI presets + their knowledge.
+ *  - OPENWEBUI_BASE_URL + OPENWEBUI_API_KEY set (no per-spouse presets) →
+ *    local persona files + knowledge attached to `familyModel` (e.g. `family-beckham`).
+ *  - Otherwise → local persona files with no Open WebUI knowledge.
+ */
+export async function loadPersonas(familyModel: string = config.openwebui.familyModel): Promise<Personas> {
+  if (openWebUIConfigured()) {
+    const { tonyModel, antonellaModel } = config.openwebui;
+    const [tony, antonella] = await Promise.all([fetchPreset(tonyModel), fetchPreset(antonellaModel)]);
+    const [tonyKnowledge, antonellaKnowledge] = await Promise.all([
+      loadKnowledge(tony.knowledge),
+      loadKnowledge(antonella.knowledge),
+    ]);
     return {
-      text: { tony: localPersona("tony"), antonella: localPersona("antonella") },
-      knowledge: { tony: NO_KNOWLEDGE, antonella: NO_KNOWLEDGE },
-      source: "local files",
+      text: { tony: tony.system, antonella: antonella.system },
+      knowledge: { tony: tonyKnowledge, antonella: antonellaKnowledge },
+      source: `Open WebUI presets ${tonyModel}, ${antonellaModel}`,
     };
   }
-  const { tonyModel, antonellaModel } = config.openwebui;
-  const [tony, antonella] = await Promise.all([fetchPreset(tonyModel), fetchPreset(antonellaModel)]);
-  const [tonyKnowledge, antonellaKnowledge] = await Promise.all([
-    loadKnowledge(tony.knowledge),
-    loadKnowledge(antonella.knowledge),
-  ]);
+  const text: Record<Speaker, string> = { tony: localPersona("tony"), antonella: localPersona("antonella") };
+  if (config.openwebui.baseUrl && config.openwebui.apiKey && familyModel) {
+    const refs = await fetchPresetKnowledgeRefs(familyModel);
+    const shared = refs.length > 0 ? await loadKnowledge(refs) : NO_KNOWLEDGE;
+    return {
+      text,
+      knowledge: { tony: shared, antonella: shared },
+      source: shared.collections.length > 0 ? `local files + Open WebUI knowledge (${familyModel})` : "local files",
+    };
+  }
   return {
-    text: { tony: tony.system, antonella: antonella.system },
-    knowledge: { tony: tonyKnowledge, antonella: antonellaKnowledge },
-    source: `Open WebUI presets ${tonyModel}, ${antonellaModel}`,
+    text,
+    knowledge: { tony: NO_KNOWLEDGE, antonella: NO_KNOWLEDGE },
+    source: "local files",
   };
 }
 

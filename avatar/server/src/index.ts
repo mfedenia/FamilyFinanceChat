@@ -140,7 +140,7 @@ async function handleCoupleStart(req: IncomingMessage, res: ServerResponse): Pro
   let priorHistory: string[] = [];
   try {
     [personas, priorHistory] = await Promise.all([
-      loadPersonas(),
+      loadPersonas(family),
       student && targetChatId ? fetchChatHistory(student.token, targetChatId) : Promise.resolve([]),
     ]);
   } catch (err) {

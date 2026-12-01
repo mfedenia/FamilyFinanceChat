@@ -165,6 +165,9 @@ async function installModel() {
   if (!ids.has(BASE_MODEL)) {
     console.warn(`! base model "${BASE_MODEL}" is not in this Open WebUI's model list — set OPENWEBUI_BASE_MODEL`);
   }
+  const existing = await api("GET", `/api/v1/models/model?id=${encodeURIComponent(MODEL_ID)}`);
+  const exists = existing.ok && existing.data;
+  const existingKnowledge = Array.isArray(existing.data?.meta?.knowledge) ? existing.data.meta.knowledge : null;
   const form = {
     id: MODEL_ID,
     base_model_id: BASE_MODEL,
@@ -176,6 +179,7 @@ async function installModel() {
       filterIds: [BANNER_FILTER_ID],
       avatar_members: COUPLE.members.map((m) => m.name).join(" & "),
       tags: [{ name: "family" }],
+      ...(existingKnowledge ? { knowledge: existingKnowledge } : {}),
       // Shown on the empty new-chat screen. One click sends it (Open WebUI's
       // default), Tony and Antonella reply, and the reply carries the
       // "Talk to the avatar" banner — the button cannot appear before a reply,
@@ -200,8 +204,6 @@ async function installModel() {
     access_grants: EVERYONE_READS,
     is_active: true,
   };
-  const existing = await api("GET", `/api/v1/models/model?id=${encodeURIComponent(MODEL_ID)}`);
-  const exists = existing.ok && existing.data;
   const r = exists
     ? await api("POST", "/api/v1/models/model/update", form)
     : await api("POST", "/api/v1/models/create", form);

@@ -58,6 +58,12 @@ async function fakeOpenWebUI() {
           meta: { knowledge: [{ id: "kb-case", type: "collection", name: "Beckham case" }, { id: "f-will", type: "file", name: "will.pdf" }] },
         });
       if (id === "antonella-preset") return send(200, { id, params: { system: "You are Antonella." }, meta: {} });
+      if (id === "family-beckham")
+        return send(200, {
+          id,
+          params: {},
+          meta: { knowledge: [{ id: "kb-case", type: "collection", name: "Beckham case" }] },
+        });
       return send(404, { detail: "We could not find what you're looking for :/" });
     }
     if (p === "/api/v1/knowledge/kb-case/files") {
@@ -286,6 +292,33 @@ test("student sign-in: a browser session names the student; an API key is accept
     assert.equal(await whoAmI("student-api-key"), null);
     await assert.rejects(whoAmI("expired"), /did not accept the student's sign-in \(HTTP 401\)/);
     assert.equal(await createChat("student-session", { title: "t", messages: [] }), "chat-1");
+  } finally {
+    owui.server.close();
+  }
+});
+
+test("family-model fallback: loads Open WebUI knowledge without per-spouse COUPLE_OPENWEBUI_MODEL_* vars", async () => {
+  const owui = await fakeOpenWebUI();
+  try {
+    Object.assign(config.openwebui, {
+      baseUrl: owui.url,
+      apiKey: "admin-key",
+      tonyModel: "",
+      antonellaModel: "",
+      knowledgeMaxChars: 2_000,
+    });
+    const p = await loadPersonas("family-beckham");
+    assert.equal(p.source, "local files + Open WebUI knowledge (family-beckham)");
+    assert.ok(p.text.tony.length > 100 && p.text.antonella.length > 100);
+    assert.deepEqual(p.knowledge.tony.collections, ["kb-case"]);
+    assert.deepEqual(p.knowledge.antonella.collections, ["kb-case"]);
+    assert.deepEqual(p.knowledge.tony.files.sort(), ["data-sheet.md", "insurance.md"]);
+
+    // Missing family model degrades cleanly without throwing.
+    const missing = await loadPersonas("family-nonexistent");
+    assert.equal(missing.source, "local files");
+    assert.deepEqual(missing.knowledge.tony.collections, []);
+    assert.deepEqual(missing.knowledge.antonella.collections, []);
   } finally {
     owui.server.close();
   }
