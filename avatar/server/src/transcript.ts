@@ -1,24 +1,16 @@
 /**
- * Couple-meeting transcripts, saved automatically when a meeting ends.
+ * Meeting transcripts, saved automatically when a meeting ends.
  *
  * Every turn shown on screen is recorded as it streams: the adviser's (the
- * student's) words, and each spouse's words that were actually heard. When the
- * meeting ends — End, closing the tab, the idle watchdog, Ctrl+C — one JSON file
- * is written to TRANSCRIPTS_DIR (default: <app>/transcripts, gitignored):
+ * student's) words, and each character's words that were actually heard. When
+ * the meeting ends — End, closing the tab, the idle watchdog, max-duration cap,
+ * or shutdown — one JSON file is atomically written to TRANSCRIPTS_DIR:
  *
- *   { session, student, persona_source, started_at, ended_at, end_reason,
- *     metrics, turns: [...], floor: [...], retrievals: [...], openwebui_chat_id }
+ *   { session_id, scenario_title, model_id, mode, student, persona_source,
+ *     started_at, ended_at, end_reason, metrics, turns, floor, retrievals,
+ *     openwebui_chat_id }
  *
- *  - turns: who spoke (adviser / tony / antonella), the text, times, whether a
- *    spouse was cut off, whether the turn finished, and for an adviser turn the
- *    spouse who answered it;
- *  - floor: every floor decision (who, why: named / model / chime-in /
- *    handoff / backchannel / ...), for checking the routing afterwards;
- *  - metrics: turns and words per speaker, interruptions, how often each
- *    spouse answered.
- *
- * Only text is kept; audio is never stored (PROJECT_PLAN B2's default rule:
- * keep the transcript, discard the audio).
+ * Only text is kept; audio is never stored.
  */
 
 import { randomUUID } from "node:crypto";
@@ -31,12 +23,12 @@ export type TranscriptSpeaker = "adviser" | Speaker;
 export interface RecordedTurn {
   id: string;
   speaker: TranscriptSpeaker;
-  /** Adviser turns only: the spouse who answered it (filled in at save). */
+  /** Adviser turns only: the character who answered it (filled in at save). */
   answered_by?: Speaker;
   text: string;
   started_at: string;
   ended_at: string;
-  /** A spouse was cut off: words after the cut may not have been heard. */
+  /** A character was cut off: words after the cut may not have been heard. */
   interrupted: boolean;
   /** False when the meeting ended before the turn finished. */
   complete: boolean;
@@ -60,6 +52,9 @@ export interface RetrievalEvent {
 
 export interface MeetingMeta {
   sessionId: string;
+  scenarioTitle?: string;
+  modelId?: string;
+  speakerIds?: Speaker[];
   model: string;
   decisionModel: string;
   personaSource: string;
@@ -83,6 +78,13 @@ export interface OpenWebUIMessage {
   modelIdx?: number;
   models?: string[];
   done?: boolean;
+}
+
+export interface SpeakerMetrics {
+  turns: number;
+  words: number;
+  answered_adviser: number;
+  interrupted: number;
 }
 
 const words = (s: string) => s.split(/\s+/).filter(Boolean).length;
@@ -116,7 +118,7 @@ export class TranscriptRecorder {
     });
   }
 
-  /** The adviser cut this spouse off: mark its latest turn. */
+  /** The adviser cut this character off: mark their latest turn. */
   markInterrupted(who: Speaker): void {
     this.interruptions += 1;
     const last = this.list().reverse().find((t) => t.speaker === who);
@@ -131,7 +133,7 @@ export class TranscriptRecorder {
     return [...this.turns.values()].sort((a, b) => a.started_at.localeCompare(b.started_at));
   }
 
-  /** Turns with each adviser turn linked to the spouse who spoke next. */
+  /** Turns with each adviser turn linked to the character who spoke next. */
   private linked(): RecordedTurn[] {
     const turns = this.list().map((t) => ({ ...t }));
     for (let i = 0; i < turns.length; i++) {
@@ -143,27 +145,42 @@ export class TranscriptRecorder {
     return turns;
   }
 
-  metrics() {
+  metrics(knownSpeakers: Speaker[] = []) {
     const turns = this.linked();
     const of = (s: TranscriptSpeaker) => turns.filter((t) => t.speaker === s);
     const wordsOf = (list: RecordedTurn[]) => list.reduce((n, t) => n + words(t.text), 0);
+
+    const speakerSet = new Set<Speaker>(knownSpeakers);
+    for (const t of turns) {
+      if (t.speaker !== "adviser") speakerSet.add(t.speaker);
+    }
+
     const adviserWords = wordsOf(of("adviser"));
-    const clientWords = wordsOf(of("tony")) + wordsOf(of("antonella"));
-    const spouse = (s: Speaker) => ({
-      turns: of(s).length,
-      words: wordsOf(of(s)),
-      answered_adviser: of("adviser").filter((t) => t.answered_by === s).length,
-      interrupted: of(s).filter((t) => t.interrupted).length,
-    });
+    const speakers: Record<Speaker, SpeakerMetrics> = {};
+    let clientWords = 0;
+    for (const s of speakerSet) {
+      const sTurns = of(s);
+      const sWords = wordsOf(sTurns);
+      clientWords += sWords;
+      speakers[s] = {
+        turns: sTurns.length,
+        words: sWords,
+        answered_adviser: of("adviser").filter((t) => t.answered_by === s).length,
+        interrupted: sTurns.filter((t) => t.interrupted).length,
+      };
+    }
+
     return {
       adviser_turns: of("adviser").length,
       adviser_words: adviserWords,
       client_words: clientWords,
-      // Share of words spoken by the student; a rough talk-time ratio.
-      adviser_word_share: adviserWords + clientWords ? +(adviserWords / (adviserWords + clientWords)).toFixed(3) : null,
+      adviser_word_share:
+        adviserWords + clientWords ? +(adviserWords / (adviserWords + clientWords)).toFixed(3) : null,
       interruptions_by_adviser: this.interruptions,
-      tony: spouse("tony"),
-      antonella: spouse("antonella"),
+      speakers,
+      // Spread per-speaker stats at top level too for backward compatibility
+      // with scripts reading `metrics.tony` / `metrics.antonella`.
+      ...speakers,
     };
   }
 
@@ -174,15 +191,16 @@ export class TranscriptRecorder {
 
   /**
    * Build chained Open WebUI messages (both for a new chat and for appending to
-   * an existing chat). The student is `user`; the spouses are `assistant`, each
-   * line prefixed with who spoke. Back-to-back turns of the same role are merged
-   * into one message so Open WebUI and the grading extractor keep clean
-   * `user -> assistant` alternation.
+   * an existing chat). The student is `user`; the client character(s) are
+   * `assistant`, each line prefixed with who spoke. Back-to-back turns of the
+   * same role are merged into one message so Open WebUI and the grading
+   * extractor keep clean `user -> assistant` alternation.
    *
-   * When the meeting opens with an assistant turn (Tony's greeting) and either
-   * there is no parent message or the parent message is already `assistant`, a
-   * brief `user` marker turn is inserted first so the tree never starts with an
-   * orphan `assistant` root or chains two `assistant` turns back-to-back.
+   * When the meeting opens with an assistant turn (lead character's greeting)
+   * and either there is no parent message or the parent message is already
+   * `assistant`, a brief `user` marker turn is inserted first so the tree never
+   * starts with an orphan `assistant` root or chains two `assistant` turns
+   * back-to-back.
    */
   toOpenWebUIMessages(opts: {
     models: Record<Speaker, string>;
@@ -210,10 +228,11 @@ export class TranscriptRecorder {
 
     for (const t of turns) {
       const role = t.speaker === "adviser" ? "user" : "assistant";
+      const displayName = t.speaker === "adviser" ? "Adviser" : (opts.names[t.speaker] ?? t.speaker);
       const line =
         t.speaker === "adviser"
           ? t.text
-          : `${opts.names[t.speaker]}: ${t.text}${t.interrupted ? " [interrupted]" : ""}`;
+          : `${displayName}: ${t.text}${t.interrupted ? " [interrupted]" : ""}`;
       const last = merged.at(-1);
       if (last && last.role === role) {
         last.content += `\n\n${line}`;
@@ -229,7 +248,12 @@ export class TranscriptRecorder {
       };
       if (role === "assistant") {
         const who = t.speaker as Speaker;
-        Object.assign(msg, { model: opts.models[who], modelName: opts.names[who], modelIdx: 0, done: true });
+        Object.assign(msg, {
+          model: opts.models[who] ?? models[0] ?? "",
+          modelName: displayName,
+          modelIdx: 0,
+          done: true,
+        });
       } else {
         msg.models = models;
       }
@@ -268,13 +292,16 @@ export class TranscriptRecorder {
     };
   }
 
-  /** Write the meeting file; returns its path, or null when nothing was said. */
+  /** Write the meeting file atomically; returns its path, or null when nothing was said. */
   save(dir: string, meta: MeetingMeta): string | null {
     if (this.turns.size === 0) return null;
     mkdirSync(dir, { recursive: true });
+    const speakerIds = meta.speakerIds ?? [];
     const record = {
       session_id: meta.sessionId,
-      mode: "couple-avatar-voice",
+      scenario_title: meta.scenarioTitle ?? null,
+      model_id: meta.modelId ?? null,
+      mode: speakerIds.length === 1 ? "single-avatar-voice" : "multi-avatar-voice",
       model: meta.model,
       decision_model: meta.decisionModel,
       persona_source: meta.personaSource,
@@ -282,14 +309,14 @@ export class TranscriptRecorder {
       started_at: meta.startedAt.toISOString(),
       ended_at: meta.endedAt.toISOString(),
       end_reason: meta.endReason,
-      metrics: this.metrics(),
+      metrics: this.metrics(speakerIds),
       turns: this.linked(),
       floor: this.floor,
       retrievals: this.retrievals,
       openwebui_chat_id: meta.openWebUIChatId ?? null,
     };
     const stamp = meta.startedAt.toISOString().replace(/[:.]/g, "-");
-    const file = join(dir, `${stamp}_couple_${meta.sessionId.slice(0, 8)}.json`);
+    const file = join(dir, `${stamp}_meeting_${meta.sessionId.slice(0, 8)}.json`);
     const tmp = `${file}.tmp`;
     writeFileSync(tmp, JSON.stringify(record, null, 2), "utf8");
     renameSync(tmp, file);

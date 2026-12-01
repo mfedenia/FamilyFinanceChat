@@ -22,6 +22,7 @@ const { config } = await import("../src/config");
 const { loadPersonas, queryKnowledge, whoAmI, createChat } = await import("../src/openwebui");
 const { TranscriptRecorder } = await import("../src/transcript");
 const { CoupleSession } = await import("../src/couple");
+const { loadScenario } = await import("../src/scenario");
 
 const body = async (req: IncomingMessage) => {
   let s = "";
@@ -180,18 +181,23 @@ test("step 2: a delegated turn is answered from Open WebUI's hits, as commentary
     useOpenWebUI(owui.url);
     config.gptlive.responsesUrl = answers.url;
     config.transcripts.dir = dir;
-    const personas = await loadPersonas();
+    const scenario = await loadScenario("family-beckham");
     const fake = (id: string) => ({ sessionId: id, livekitUrl: "", livekitClientToken: "", wsUrl: "ws://127.0.0.1:9" });
-    const meeting = new CoupleSession(fake("t"), fake("a"), personas, () => {}, {
-      token: "student-session",
-      user: { id: "u-1", name: "Sam Student", email: "sam@wisc.edu" },
-    });
+    const meeting = new CoupleSession(
+      scenario,
+      { tony: fake("t"), antonella: fake("a") },
+      () => {},
+      {
+        token: "student-session",
+        user: { id: "u-1", name: "Sam Student", email: "sam@wisc.edu" },
+      },
+    );
     meeting.log = () => {};
     meeting.emit = () => {};
-    const tony = meeting.spouses.tony;
+    const tony = meeting.spouses.tony!;
     // Tony's preset has knowledge, so his GPT-Live delegates to this app; Antonella's does not.
     assert.equal(tony.retrieval, true);
-    assert.equal(meeting.spouses.antonella.retrieval, false);
+    assert.equal(meeting.spouses.antonella!.retrieval, false);
 
     const appended: [string, string, string | null][] = [];
     tony.bridge.append = (kind, text, id = null) => void appended.push([kind, text, id]);
@@ -209,7 +215,7 @@ test("step 2: a delegated turn is answered from Open WebUI's hits, as commentary
     assert.match(answers.requests[0].instructions, /You are Tony\./);
 
     // A delegation from the spouse who does NOT hold the floor is released silently.
-    const ant = meeting.spouses.antonella;
+    const ant = meeting.spouses.antonella!;
     const antAppends: [string, string, string | null][] = [];
     ant.bridge.append = (kind, text, id = null) => void antAppends.push([kind, text, id]);
     await meeting.onDelegation(ant, "item_deleg_2");
@@ -269,10 +275,10 @@ test("chat document: grader-safe user → assistant alternation, Open WebUI hist
     names: { tony: "Tony", antonella: "Antonella" },
   }) as any;
   const roles = chat.messages.map((m: any) => m.role);
-  assert.deepEqual(roles, ["assistant", "user", "assistant", "user", "assistant", "user"]);
+  assert.deepEqual(roles, ["user", "assistant", "user", "assistant", "user", "assistant", "user"]);
   // Back-to-back spouses merge into ONE assistant message (the grader drops a second one).
-  assert.equal(chat.messages[2].content, "Tony: We want to retire someday.\n\nAntonella: Safely, I'd add.");
-  assert.equal(chat.messages[4].content, "Tony: Maybe fifteen hundred [interrupted]");
+  assert.equal(chat.messages[3].content, "Tony: We want to retire someday.\n\nAntonella: Safely, I'd add.");
+  assert.equal(chat.messages[5].content, "Tony: Maybe fifteen hundred [interrupted]");
   // History tree: parent/child links and the current leaf, as Open WebUI's UI saves it.
   const ids = chat.messages.map((m: any) => m.id);
   assert.equal(chat.history.currentId, ids.at(-1));

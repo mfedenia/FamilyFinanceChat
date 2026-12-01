@@ -20,7 +20,6 @@
 
 import WebSocket from "ws";
 import type { Turn } from "../../shared/messages";
-import { toolSchemas } from "../../shared/tools";
 import { config } from "./config";
 import {
   CLIENT_DELEGATION_STUB,
@@ -283,7 +282,6 @@ export class GptLiveBridge {
     const instructions =
       this.opts.instructions ??
       DEFAULT_INSTRUCTIONS + LIVE_DIRECTIVE + LESSON_DIRECTIVE;
-    const withTools = this.opts.tools !== false;
     const ack = config.ackDelayMs;
     const delegation =
       this.opts.delegation === "client"
@@ -298,17 +296,6 @@ export class GptLiveBridge {
             responses: {
               model: config.gptlive.responsesModel,
               instructions: this.opts.responsesInstructions ?? RESPONSES_INSTRUCTIONS,
-              // One visual per teaching moment — a constraint the model cannot
-              // talk itself out of, unlike the prose asking for the same thing.
-              // Also keeps the tool loop simple: one call per response, so one
-              // result + one response.create.
-              ...(withTools
-                ? { tools: toolSchemas(), tool_choice: "auto", parallel_tool_calls: false }
-                : {}),
-              // The delegated turn is on the critical path for on-screen timing;
-              // deliberation buys nothing for "pick a card and fill its fields".
-              // Non-reasoning models reject the parameter outright, so only send
-              // it to ones that accept it.
               reasoning: { effort: "low" },
             },
           };

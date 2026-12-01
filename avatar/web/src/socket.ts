@@ -1,20 +1,17 @@
 /**
- * The browser's leg of the session websocket. Mic audio goes up; transcripts
- * and visuals come down. Avatar audio/video do NOT travel here — they arrive
- * over LiveKit, because the server threads audio into the media server itself.
+ * The browser's leg of the session websocket. Mic audio goes up; transcripts,
+ * floor state, warnings, and errors come down. Avatar audio/video arrive over
+ * LiveKit directly.
  */
-import type { ClientMessage, ServerMessage, Speaker, Turn, UiMessage } from "../../shared/messages";
+import type { ClientMessage, ServerMessage, Speaker, Turn } from "../../shared/messages";
 
 export interface SessionSocketHandlers {
   onReady: () => void;
   onTurn: (turn: Turn) => void;
-  onUi: (msg: UiMessage) => void;
-  /** The avatar was cut off: what it was mid-way through saying is gone. */
-  /** Couple meeting: `speaker` is the spouse who was cut off. */
   onInterrupted: (speaker?: Speaker) => void;
+  onWarning?: (message: string) => void;
   onError: (message: string) => void;
   onClose: () => void;
-  /** Couple meeting: which spouse holds the floor now. */
   onFloor?: (speaker: Speaker, why?: string) => void;
 }
 
@@ -27,8 +24,11 @@ export function openSessionSocket(
   wsPath: string,
   handlers: SessionSocketHandlers,
 ): SessionSocket {
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  const ws = new WebSocket(`${proto}://${location.host}${wsPath}`);
+  // Resolve relative to current page path so both `/` and `/avatar/` work.
+  const rel = wsPath.replace(/^\/+/, "");
+  const httpUrl = new URL(rel, location.href);
+  httpUrl.protocol = httpUrl.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(httpUrl.href);
   let closedByUs = false;
 
   ws.onmessage = (event: MessageEvent<string>) => {
@@ -45,11 +45,11 @@ export function openSessionSocket(
       case "turn":
         handlers.onTurn(msg);
         break;
-      case "ui":
-        handlers.onUi(msg);
-        break;
       case "interrupted":
         handlers.onInterrupted(msg.speaker);
+        break;
+      case "warning":
+        handlers.onWarning?.(msg.message);
         break;
       case "error":
         handlers.onError(msg.message);
@@ -62,7 +62,6 @@ export function openSessionSocket(
 
   ws.onerror = () => handlers.onError("lost connection to the server");
   ws.onclose = () => {
-    // A close we initiated is the normal end of a session, not a failure.
     if (!closedByUs) handlers.onClose();
   };
 

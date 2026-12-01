@@ -1,6 +1,6 @@
 /**
- * Env-driven configuration. One `.env` at the repo root feeds everything —
- * the browser never sees any of it.
+ * Env-driven configuration. One `.env` at the repo root (or `avatar/.env`)
+ * feeds everything — the browser never sees any of it.
  *
  * GPT-Live is generally available; the model defaults to `gpt-live-1.1`.
  */
@@ -21,16 +21,42 @@ for (const file of ["../../.env", "../../../.env"]) {
 }
 
 const env = (name: string, fallback = ""): string =>
-  process.env[name] ?? fallback;
+  (process.env[name] ?? fallback).trim();
+
+const envInt = (name: string, fallback: number, min = 1): number => {
+  const raw = env(name);
+  if (!raw) return fallback;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n >= min ? n : fallback;
+};
+
+const envBool = (name: string, fallback: boolean): boolean => {
+  const raw = env(name).toLowerCase();
+  if (!raw) return fallback;
+  if (["1", "true", "yes", "on"].includes(raw)) return true;
+  if (["0", "false", "no", "off"].includes(raw)) return false;
+  return fallback;
+};
+
+const envList = (name: string, fallback: string[]): string[] => {
+  const raw = env(name);
+  if (!raw) return fallback;
+  const items = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  return items.length > 0 ? items : fallback;
+};
+
+const openwebuiBaseUrl = env("OPENWEBUI_BASE_URL").replace(/\/+$/, "");
+
+// Default LiveAvatar public avatar IDs (William & Helen are verified active
+// public LiveAvatar IDs; operators can override pools via env vars).
+const DEFAULT_MALE_AVATAR = env("TONY_AVATAR_ID", "a4991f42-d211-4581-9631-639f7fe7c635");
+const DEFAULT_FEMALE_AVATAR = env("ANTONELLA_AVATAR_ID", "0cbed480-e2e3-453e-a85d-3cd69b97e2b2");
 
 export const config = {
-  port: Number(env("PORT", "8787")),
+  port: envInt("PORT", 8787, 1),
 
   liveavatar: {
-    apiUrl: env("LIVEAVATAR_API_URL", "https://api.liveavatar.com").replace(
-      /\/+$/,
-      "",
-    ),
+    apiUrl: env("LIVEAVATAR_API_URL", "https://api.liveavatar.com").replace(/\/+$/, ""),
     apiKey: env("LIVEAVATAR_API_KEY"),
     /** Optional — empty means "pick the first public avatar" (liveavatar.ts). */
     avatarId: env("LIVEAVATAR_AVATAR_ID"),
@@ -43,92 +69,101 @@ export const config = {
     responsesModel: env("GPT_LIVE_RESPONSES_MODEL", "gpt-5.4-nano"),
     /** Overridable only so tests can point at a local stand-in. */
     responsesUrl: env("RESPONSES_URL", "https://api.openai.com/v1/responses"),
-    /**
-     * Set GPT_LIVE_DEBUG=1 to log every upstream event (audio payloads
-     * elided). Loud — for answering "what did OpenAI actually send/reject",
-     * not for leaving on.
-     */
-    debug: Boolean(env("GPT_LIVE_DEBUG")),
+    debug: envBool("GPT_LIVE_DEBUG", false),
   },
 
-  /** The couple meeting (couple.ts): two spouses, one floor-deciding model. */
+  /** Multi-speaker floor routing & default avatar/voice pools. */
   couple: {
-    /** Picks which spouse answers each adviser turn. Speed matters more than depth. */
-    /**
-     * OpenAI Decisions API (POST /v1/decisions); gpt-6-luna is the only model
-     * it supports. The key needs the api.decisions.write permission.
-     */
     decisionModel: env("DECISION_MODEL", "gpt-6-luna"),
-    /** Overridable only so tests can point at a local stand-in. */
     decisionsUrl: env("DECISIONS_URL", "https://api.openai.com/v1/decisions"),
     tony: {
-      avatarId: env("TONY_AVATAR_ID", "a4991f42-d211-4581-9631-639f7fe7c635"), // William (Friendly)
+      avatarId: DEFAULT_MALE_AVATAR,
       voice: env("TONY_VOICE", "cedar"),
     },
     antonella: {
-      avatarId: env("ANTONELLA_AVATAR_ID", "0cbed480-e2e3-453e-a85d-3cd69b97e2b2"), // Helen (Friendly)
+      avatarId: DEFAULT_FEMALE_AVATAR,
       voice: env("ANTONELLA_VOICE", "marin"),
     },
   },
 
   /**
-   * Couple meeting: where each meeting's transcript is saved when it ends
-   * (transcript.ts). Text only — no audio is ever written.
+   * Pools used when auto-extracting characters from an instructor-created Open
+   * WebUI scenario preset that does not specify explicit avatar/voice IDs.
+   */
+  pools: {
+    avatars: {
+      male: envList("AVATAR_POOL_MALE", [DEFAULT_MALE_AVATAR]),
+      female: envList("AVATAR_POOL_FEMALE", [DEFAULT_FEMALE_AVATAR]),
+      neutral: envList("AVATAR_POOL_NEUTRAL", [DEFAULT_FEMALE_AVATAR, DEFAULT_MALE_AVATAR]),
+    },
+    voices: {
+      male: envList("VOICE_POOL_MALE", ["cedar", "ash", "echo", "verse"]),
+      female: envList("VOICE_POOL_FEMALE", ["marin", "coral", "shimmer", "sage"]),
+      neutral: envList("VOICE_POOL_NEUTRAL", ["sage", "marin", "cedar", "coral"]),
+    },
+  },
+
+  /**
+   * Production safety & exam guardrails.
+   */
+  security: {
+    /**
+     * When true, /api/couple/start requires a valid Open WebUI user token.
+     * Defaults to true whenever OPENWEBUI_BASE_URL is configured (can be
+     * disabled with REQUIRE_AUTH=false for local testing).
+     */
+    requireAuth: envBool("REQUIRE_AUTH", Boolean(openwebuiBaseUrl)),
+    /**
+     * When true (and a student token is present), verify the student can
+     * actually see the requested model in Open WebUI's /api/models before
+     * starting a session. Prevents students accessing hidden exam models.
+     */
+    enforceModelAccess: envBool("ENFORCE_MODEL_ACCESS", Boolean(openwebuiBaseUrl)),
+    /** Maximum concurrent live avatar sessions across all students. */
+    maxConcurrentSessions: envInt("MAX_CONCURRENT_SESSIONS", 20, 1),
+    /** Maximum characters (LiveAvatar streams) allowed in one scenario. */
+    maxCharactersPerSession: envInt("MAX_CHARACTERS_PER_SESSION", 4, 1),
+    /** Hard cap on session length (default 30 minutes) to protect billing & exam windows. */
+    maxSessionDurationMs: envInt("MAX_SESSION_MINUTES", 30, 1) * 60_000,
+    /** Warning sent to browser before hard cap (default 2 minutes). */
+    sessionWarningBeforeEndMs: envInt("SESSION_WARNING_SECONDS", 120, 10) * 1_000,
+    /** No mic audio for this long → reap the session (default 120s). */
+    idleTimeoutMs: envInt("IDLE_TIMEOUT_SECONDS", 120, 15) * 1_000,
+    /** Lifetime of a single-use WebSocket ticket minted on /start (default 60s). */
+    wsTicketTtlMs: envInt("WS_TICKET_TTL_SECONDS", 60, 10) * 1_000,
+    /** How long auto-extracted scenario cast plans are cached in memory (default 10 min). */
+    scenarioCacheTtlMs: envInt("SCENARIO_CACHE_MINUTES", 10, 1) * 60_000,
+  },
+
+  /**
+   * Where each meeting's transcript is saved locally when it ends.
+   * Text only — no audio is ever written.
    */
   transcripts: {
     dir: env("TRANSCRIPTS_DIR", fileURLToPath(new URL("../../transcripts", import.meta.url))),
-    // Locally there is no login, so the student is named by env. A deployment
-    // would take these from the platform's authentication instead.
     studentId: env("STUDENT_ID", "local-test-student"),
     studentName: env("STUDENT_NAME", "Local Test Student"),
     studentEmail: env("STUDENT_EMAIL", "local-test@example.invalid"),
   },
 
-  /**
-   * Optional: read Tony's and Antonella's persona from FamilyFinanceChat's
-   * Open WebUI client model presets (openwebui.ts), so a professor edits the
-   * persona in Open WebUI. All four set → presets; otherwise the local files
-   * in server/prompts/couple/ are used.
-   */
   openwebui: {
-    baseUrl: env("OPENWEBUI_BASE_URL").replace(/\/+$/, ""),
+    baseUrl: openwebuiBaseUrl,
     apiKey: env("OPENWEBUI_API_KEY"),
+    /** Optional legacy per-spouse preset IDs (kept for backward compatibility). */
     tonyModel: env("COUPLE_OPENWEBUI_MODEL_TONY"),
     antonellaModel: env("COUPLE_OPENWEBUI_MODEL_ANTONELLA"),
-    /**
-     * Budget for the presets' knowledge text in each spouse's startup
-     * instructions (GPT-Live allows 16,384 tokens in all; ~4 chars a token).
-     * Anything past it is still found by retrieval on a delegated turn.
-     */
-    knowledgeMaxChars: Number(env("OPENWEBUI_KNOWLEDGE_MAX_CHARS", "32000")),
-    /** How long a delegated turn waits for Open WebUI's retrieval. */
-    retrievalTimeoutMs: Number(env("OPENWEBUI_RETRIEVAL_TIMEOUT_MS", "4000")),
-    /**
-     * Local testing only: the student token to save meetings under when the
-     * page was not opened from Open WebUI's "Talk to the avatar" button (which
-     * hands the signed-in student's token to the page). A student's API key
-     * works. Unset = meetings are saved locally only.
-     */
+    knowledgeMaxChars: envInt("OPENWEBUI_KNOWLEDGE_MAX_CHARS", 32_000, 1_000),
+    retrievalTimeoutMs: envInt("OPENWEBUI_RETRIEVAL_TIMEOUT_MS", 4_000, 500),
     studentToken: env("OPENWEBUI_STUDENT_TOKEN"),
-    /**
-     * The family model preset the meeting is saved under in Open WebUI — the
-     * one "Talk to the avatar" is pressed from (scripts/openwebui-setup.mjs
-     * creates family-beckham). The button's ?family=<id> overrides it.
-     */
     familyModel: env("COUPLE_OPENWEBUI_FAMILY_MODEL", "family-beckham"),
   },
 
-  /**
-   * GPT-Live's spoken acknowledgement on a delegated turn ("hmm, let me
-   * think…"): how long it waits for our answer before saying one, 0–800 ms.
-   * Unset = the API default (0: acknowledge at once).
-   */
   ackDelayMs: env("GPT_LIVE_ACK_DELAY_MS") === "" ? null : Number(env("GPT_LIVE_ACK_DELAY_MS")),
 };
 
 /**
  * Names of required vars that are missing. Checked at boot (a warning) and at
- * `/api/session/start` (a 500 naming them) — not a crash, so `pnpm dev` works
+ * `/api/couple/start` (a 500 naming them) — not a crash, so `pnpm dev` works
  * before the `.env` is filled in and the failure explains itself.
  */
 export function missingConfig(): string[] {

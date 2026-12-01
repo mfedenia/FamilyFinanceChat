@@ -1,30 +1,20 @@
 /**
- * The couple meeting: two avatars (Tony and Antonella), one student adviser.
+ * Generalized N-speaker avatar meeting (1 to 4 characters, 1 student adviser).
  *
- * Each spouse is a full GPT-Live session driving its own LiveAvatar LITE
- * session — the same two legs the single-avatar `Session` runs, twice. Both
- * hear the adviser (mic audio goes to both), because GPT-Live needs continuous
- * input and because a spouse who did not hear the question cannot follow the
- * conversation.
+ * Each character is a full GPT-Live session driving its own LiveAvatar LITE
+ * session.
  *
- * GPT-Live has no "don't speak" switch, so who talks is enforced here, at the
- * audio gate, by a FLOOR:
- *
- *   - every new adviser turn opens a "round" with the floor undecided;
- *   - a fast decision model (DECISION_MODEL, gpt-6-luna via the Decisions API) reads the adviser's words — while
- *     they are still being spoken, debounced — and picks who answers. Naming a
- *     spouse ("Antonella, ...") skips the model entirely;
- *   - only the floor holder's audio reaches its avatar. Audio produced while
- *     the floor is undecided is held (up to DECISION_WAIT_MS) and flushed to the
- *     winner; the other spouse's output is dropped and that spouse is told,
- *     silently, that their partner answered;
- *   - what the floor holder says is fed to the other spouse as silent context,
- *     so each can refer to what the other said;
- *   - the decision can ask the other spouse to chime in with one sentence after
- *     the answer (e.g. when they would disagree about risk).
- *
- * Personas also carry a "respond only when it is for you" rule (OpenAI's
- * selected-requests prompting pattern), which keeps the dropped audio rare.
+ *   - 1 character: direct full-duplex voice mode (no floor-decision API, no
+ *     audio gating — minimal latency and cost).
+ *   - 2+ characters: all hear the adviser so everyone follows the conversation,
+ *     and a FLOOR gate decides who speaks:
+ *       * naming a character skips the decision model entirely;
+ *       * otherwise a fast decision model (gpt-6-luna via Decisions API) picks
+ *         who answers and whether another character should chime in;
+ *       * only the floor holder's audio reaches its avatar; other characters'
+ *         output is dropped and they receive silent context about what was said;
+ *       * direct character-to-character handoffs ("Antonella, what do you think?")
+ *         transfer the floor cleanly.
  */
 
 import { randomUUID } from "node:crypto";
@@ -34,50 +24,40 @@ import { config } from "./config";
 import { GptLiveBridge, type GptLiveEvents } from "./gptlive";
 import type { StartedSession } from "./liveavatar";
 import { MediaServerLeg } from "./mediaServer";
-import { appendToChat, createChat, queryKnowledge, type Chunk, type OpenWebUIUser, type Personas, type SpouseKnowledge } from "./openwebui";
-import { GREETING_PREAMBLE } from "./prompts";
+import {
+  appendToChat,
+  createChat,
+  queryKnowledge,
+  type Chunk,
+  type OpenWebUIUser,
+  type SpouseKnowledge,
+} from "./openwebui";
 import type { LiveSession } from "./registry";
+import type { CharacterProfile, ScenarioPlan } from "./scenario";
 import { TranscriptRecorder } from "./transcript";
 
 const MEDIA_READY_TIMEOUT_MS = 15_000;
 
-// Floor timing.
-/**
- * While the adviser is talking, re-run the decision at most this often on the
- * words so far — so a decision is usually ready the moment they stop. (A
- * debounce would wait for a pause that continuous speech never has.)
- */
+// Floor timing (multi-speaker mode).
 const DECISION_THROTTLE_MS = 500;
-/** Don't decide on fewer words than this mid-sentence ("How do" says nothing). */
 const DECISION_MIN_WORDS = 3;
-/** Max time a spouse's reply is held back waiting for the decision. */
 const DECISION_WAIT_MS = 1_200;
-/** A speaker still producing audio this recently is "talking through" a new adviser turn. */
 const CONTINUING_MS = 800;
 const DECISION_TIMEOUT_MS = 4_000;
 
-// Barge-in (same reasoning and numbers as session.ts).
+// Barge-in.
 const YIELD_GRACE_MS = 600;
 const YIELD_QUIET_MS = 350;
 const YIELD_STALE_MS = 6_000;
 const INTERRUPT_COOLDOWN_MS = 1_000;
 
 const HISTORY_LINES = 12;
-
-// From Park's duo (feat/liveavatar-duo, stage.ts):
-/** Fewer adviser words than this over a speaking spouse is a backchannel. */
 const BARGE_IN_WORDS = 3;
-/** A spouse counts as still talking this long after its last voiced audio. */
 const BACKCHANNEL_WINDOW_MS = 1_500;
-/** Spouse-to-spouse handoffs in a row before the floor returns to the adviser. */
 const MAX_HANDOFFS = 2;
-
-/**
- * GPT-Live streams output audio continuously — silence included — so "audio
- * arrived" does not mean "talking". RMS of the PCM16 chunk above this (0..1
- * scale) counts as speech. Room-quiet output measures ~0; speech ~0.05–0.3.
- */
 const VOICED_RMS = 0.01;
+const COMPOSE_TIMEOUT_MS = 6_000;
+const CHIME_IN_THRESHOLD = 0.6;
 
 function isVoiced(audioB64: string): boolean {
   const buf = Buffer.from(audioB64, "base64");
@@ -91,61 +71,32 @@ function isVoiced(audioB64: string): boolean {
   return Math.sqrt(sum / n) > VOICED_RMS;
 }
 
-interface Profile {
-  who: Speaker;
-  name: string;
-  other: Speaker;
-  otherName: string;
-  /** How this spouse refers to the other: "wife" / "husband". */
-  otherRelation: string;
-  avatarId: string;
-  voice: string;
-  /** Speak-first opening; empty = wait. */
-  greeting: string;
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export const PROFILES: Record<Speaker, Profile> = {
-  tony: {
-    who: "tony",
-    name: "Tony",
-    other: "antonella",
-    otherName: "Antonella",
-    otherRelation: "wife",
-    avatarId: config.couple.tony.avatarId,
-    voice: config.couple.tony.voice,
-    greeting:
-      "Say a short, slightly nervous hello to the adviser, introduce yourself as Tony and your wife " +
-      "Antonella sitting next to you, and say you're here because you finally want to get your " +
-      "finances sorted out. One or two sentences, then stop and let the adviser lead.",
-  },
-  antonella: {
-    who: "antonella",
-    name: "Antonella",
-    other: "tony",
-    otherName: "Tony",
-    otherRelation: "husband",
-    avatarId: config.couple.antonella.avatarId,
-    voice: config.couple.antonella.voice,
-    greeting: "",
-  },
-};
-
-function meetingRules(p: Profile): string {
+function meetingRules(p: CharacterProfile, all: CharacterProfile[]): string {
+  if (all.length <= 1) {
+    return (
+      `\n\nYou are ${p.fullName} in a live spoken meeting with a financial adviser (a student practising client advising). ` +
+      "Keep replies natural, spoken, and concise (one to three sentences). Never use lists or markdown. " +
+      "Never give financial advice or coach the student. Do not produce backchannel interjections while the adviser is speaking."
+    );
+  }
+  const others = all.filter((c) => c.id !== p.id);
+  const otherList = others.map((c) => (c.role && c.role !== "client" ? `${c.name} (${c.role})` : c.name)).join(" and ");
+  const otherNames = others.map((c) => c.name).join(" or ");
   return `
 
-You are in this meeting together with your ${p.otherRelation} ${p.otherName}, who is sitting next to you and is a separate person with their own voice. Rules for a three-way conversation:
-- Answer when the adviser speaks to you, says your name, or asks about your own job, accounts, health, family role or feelings.
-- If the question is clearly meant for ${p.otherName}, or is about ${p.otherName}'s job or accounts, stay quiet and keep listening.
-- If a question is for both of you, answer briefly for yourself only.
+You are in this meeting together with ${otherList}, who is sitting next to you and has their own voice. Rules for a multi-person spoken conversation:
+- Answer when the adviser speaks to you, says your name, or asks about your own job, accounts, health, role, or feelings.
+- If the question is clearly meant for ${otherNames}, or is about their job or accounts, stay quiet and keep listening.
+- If a question is for everyone, answer briefly for yourself only.
 - Do not produce backchannel interjections (like "mm-hmm" or "right") while anyone is speaking.
-- You will receive notes in parentheses telling you what ${p.otherName} said. Treat them as things you heard ${p.otherName} say in the room. You can agree, add to, or gently disagree with ${p.otherName}, but never repeat what they already said.
-- If a note says ${p.otherName} answered instead of you, your own reply was not heard: do not continue or repeat it.`;
+- You will receive notes in parentheses telling you what another client said. Treat them as things you heard in the room. You can agree, add to, or gently disagree, but never repeat what they already said.
+- If a note says someone else answered instead of you, your own reply was not heard: do not continue or repeat it.`;
 }
 
-/**
- * The preset's knowledge files, loaded at meeting start (step 1). Goes after
- * the persona so the persona's voice rules come first.
- */
 function knowledgeBlock(k: SpouseKnowledge): string {
   if (!k.text) return "";
   return (
@@ -158,53 +109,41 @@ function priorContextBlock(priorHistory: string[]): string {
   if (priorHistory.length === 0) return "";
   return (
     `\n\nConversation so far in this meeting (from earlier text chat or an earlier part of this call). ` +
-    `You ALREADY know everything discussed below — continue naturally from here and do NOT re-introduce yourselves:\n\n` +
+    `You ALREADY know everything discussed below — continue naturally from here and do NOT re-introduce yourself:\n\n` +
     priorHistory.join("\n\n")
   );
 }
 
 const CONTINUATION_GREETING =
   "You are continuing an ongoing conversation with the financial adviser from the conversation history above. " +
-  "Do NOT re-introduce yourself or your wife. Say one short, natural sentence picking up where you left off " +
+  "Do NOT re-introduce yourself. Say one short, natural sentence picking up where you left off " +
   "(for example, checking in or asking what they'd like to look at next).";
 
-/**
- * When to hand a turn to the backend (step 2), in OpenAI's gpt-live-1.1
- * template wording ("Delegation policy"; plain language, no special token).
- * The backend searches the same Open WebUI knowledge a text chat uses.
- */
-function delegationPolicy(p: Profile): string {
+function delegationPolicy(p: CharacterProfile, all: CharacterProfile[]): string {
+  const others = all.filter((c) => c.id !== p.id).map((c) => c.name);
+  const otherClause = others.length > 0 ? `; questions meant for ${others.join(" or ")}` : "";
   return `
 
 Delegation policy
-Backend tools: a search of your household's full case files (accounts, policies, documents, family details).
-Delegate to the backend when: the adviser asks for a specific figure, date, account, policy or family detail that is not already in what you know above, or you are unsure of it.
-Do not delegate when: the answer is already in what you know above; small talk; feelings and opinions; acknowledgements; questions meant for ${p.otherName}.
+Backend tools: a search of your case files (accounts, policies, documents, family details).
+Delegate to the backend when: the adviser asks for a specific figure, date, account, policy or detail that is not already in what you know above, or you are unsure of it.
+Do not delegate when: the answer is already in what you know above; small talk; feelings and opinions; acknowledgements${otherClause}.
 Delegate to the backend before giving an answer that depends on backend work. Do not guess the result while waiting. While you wait, make one short, natural thinking sound, the way ${p.name} would ("hmm, let me think", "uh, hold on") — never say you are checking a computer or a file.`;
 }
 
-function responsesInstructions(p: Profile, persona: string): string {
+function responsesInstructions(p: CharacterProfile): string {
   return (
-    `You are the background reasoning for ${p.name} Beckham, a simulated financial-advising client ` +
+    `You are the background reasoning for ${p.fullName}, a simulated financial-advising client ` +
     `in a live spoken role-play (the person speaking is a student adviser). When the live voice ` +
     `hands you a turn, reply ONLY with what ${p.name} would say aloud: one to three short, natural ` +
     `spoken sentences, in character, no lists or formatting. Never give financial advice, never ` +
     `coach the student, never invent facts beyond the persona below.\n\n` +
-    persona
+    p.persona
   );
 }
 
-const COMPOSE_TIMEOUT_MS = 6_000;
-
-/**
- * What the spouse would say, from the Open WebUI hits: one short request to
- * the same Responses model a "responses" delegation would have used, with the
- * same instructions, plus the retrieved passages. Returns plain text for
- * GPT-Live to say in the spouse's voice.
- */
 async function composeAnswer(
-  p: Profile,
-  persona: string,
+  p: CharacterProfile,
   history: string[],
   question: string,
   chunks: Chunk[],
@@ -219,7 +158,7 @@ async function composeAnswer(
     body: JSON.stringify({
       model: config.gptlive.responsesModel,
       instructions:
-        responsesInstructions(p, persona) +
+        responsesInstructions(p) +
         `\n\nPassages from ${p.name}'s case files are given with the question. Use them for facts. If they do ` +
         `not answer the question and the persona does not either, ${p.name} says plainly that they don't know ` +
         `or would have to check at home. Never mention passages, files or searching.`,
@@ -247,88 +186,75 @@ async function composeAnswer(
     .find((c) => c.type === "output_text")
     ?.text?.trim();
   if (!text) throw new Error("answer model returned no text");
-  // Appends are capped at 500 tokens; a spoken answer is far shorter.
   return text.slice(0, 1_500);
 }
 
 /**
- * Did a spouse just hand the floor to the other (Park's handoff)? True when
- * the last sentence names the other spouse and asks them something or invites
- * them in: "Antonella, what do you think?", "...right, Tony?".
+ * Did a character just hand the floor to another? True when the last sentence
+ * names the other character and asks them something or invites them in.
  */
 export function handsOffTo(text: string, otherName: string): boolean {
   const sentences = text.trim().split(/(?<=[.!?])\s+/).filter(Boolean);
   const last = (sentences.at(-1) ?? "").toLowerCase();
-  if (!new RegExp(`\\b${otherName.toLowerCase()}\\b`).test(last)) return false;
-  return /\?\s*$/.test(last) || /\b(what do you think|tell (them|him|her)|you (tell|explain)|go ahead|your turn|back me up)\b/.test(last);
+  if (!new RegExp(`\\b${escapeRegex(otherName.toLowerCase())}\\b`).test(last)) return false;
+  return (
+    /\?\s*$/.test(last) ||
+    /\b(what do you think|tell (them|him|her)|you (tell|explain)|go ahead|your turn|back me up)\b/.test(last)
+  );
 }
 
 /**
- * A short acknowledgement over a speaking spouse ("mm-hmm", "okay", "right"):
- * the adviser is listening, not asking. Park's rule: under three words and no
- * question mark.
+ * A short acknowledgement over a speaking character ("mm-hmm", "okay", "right"):
+ * under three words and no question mark.
  */
 export function isBackchannel(text: string): boolean {
   const t = text.trim();
   return t.length > 0 && !t.includes("?") && t.split(/\s+/).length < BARGE_IN_WORDS;
 }
 
-/** Names the adviser used, latest wins: "Tony, ... Antonella?" → antonella. */
-function namedSpeaker(text: string): Speaker | null {
+/** Names the adviser used, latest wins: "Tony, ... Antonella?" → "antonella". */
+export function namedSpeaker(text: string, characters: Pick<CharacterProfile, "id" | "aliases">[]): Speaker | null {
   let best: { who: Speaker; at: number } | null = null;
-  const patterns: [Speaker, RegExp][] = [
-    ["tony", /\btony\b/gi],
-    ["antonella", /\b(antonella|nella)\b/gi],
-  ];
-  for (const [who, re] of patterns) {
+  for (const c of characters) {
+    if (c.aliases.length === 0) continue;
+    const re = new RegExp(`\\b(${c.aliases.map(escapeRegex).join("|")})\\b`, "gi");
     for (const m of text.matchAll(re)) {
-      if (!best || (m.index ?? 0) > best.at) best = { who, at: m.index ?? 0 };
+      if (!best || (m.index ?? 0) > best.at) best = { who: c.id, at: m.index ?? 0 };
     }
   }
   return best?.who ?? null;
 }
 
 // ── Floor decisions: OpenAI Decisions API ───────────────────────────────────
-// https://developers.openai.com/api/docs/guides/decisions — POST /v1/decisions
-// with gpt-6-luna (the only supported model): typed answers about 10x faster
-// than the Responses API, input $0.10 per 1M tokens, output not charged. One
-// request asks two questions: a `choice` (who answers, with a probability per
-// spouse) and a `predicate` (should the other spouse chime in).
-
-/** Stable context, sent first so repeated requests share a cacheable prefix. */
-const DECISION_CONTEXT = `A spoken role-play: a student adviser is meeting a married couple, Tony Beckham (54, the husband) and Antonella Beckham (52, the wife). The adviser speaks; one spouse answers.
-Shared topics (either can answer; prefer the one who has spoken less recently, or who would feel most strongly): retirement goals, Bradley and college, Alana, Max, wills and estate planning, life and long-term care insurance, budget, debts, the house.
-If the adviser addresses a spouse by name, or says "you" right after that spouse spoke, it is for that spouse. Short acknowledgements and follow-ups ("okay", "and how much is that?") go to whoever spoke last.`;
-
-const SPEAKER_CHOICES = [
-  {
-    value: "tony",
-    description:
-      "Tony: his UW-Milwaukee job and salary, his freelance website business, his Wisconsin Retirement System pension, his unused 403(b) and 457, his brokerage account of green energy funds, his hobbies (gambling, cars, hunting, skiing), his high risk tolerance, his parents' heart disease, the Vail timeshare, the homeowners insurance.",
-  },
-  {
-    value: "antonella",
-    description:
-      "Antonella: her Rockwell job, salary and bonus, her 401(k) and catch-up contributions, her variable annuity, her low risk tolerance, her father Giacomo, stepmother Pamela and the foundation, any inheritance from her family, her feelings about Rita.",
-  },
-];
-
-/** The other spouse chimes in only when the predicate is at least this likely ("usually false"). */
-const CHIME_IN_THRESHOLD = 0.6;
 
 export interface SpeakerDecision {
   speaker: Speaker;
   chimeIn: boolean;
-  /** Probability per spouse from the choice answer, when returned. */
   probabilities: Partial<Record<Speaker, number>>;
 }
 
+function buildDecisionContext(scenario: ScenarioPlan): string {
+  const cast = scenario.characters.map((c) => `${c.fullName} (${c.role})`).join(" and ");
+  return (
+    `A spoken role-play: a student adviser is meeting simulated client(s): ${cast}. The adviser speaks; one character answers.\n` +
+    `Shared topics (any can answer; prefer who has spoken less recently, or who would feel most strongly): ${scenario.sharedTopics}.\n` +
+    `If the adviser addresses a character by name, or says "you" right after that character spoke, it is for that character. ` +
+    `Short acknowledgements and follow-ups ("okay", "and how much is that?") go to whoever spoke last.`
+  );
+}
+
 /** The request body, exported so tests can check it without a network. */
-export function decisionRequest(history: string[], latest: string, lastSpeaker: Speaker | null) {
+export function decisionRequest(
+  scenario: ScenarioPlan,
+  history: string[],
+  latest: string,
+  lastSpeaker: Speaker | null,
+) {
+  const lastChar = lastSpeaker ? scenario.characters.find((c) => c.id === lastSpeaker) : null;
   return {
     model: config.couple.decisionModel,
     input: [
-      { role: "developer", content: [{ type: "input_text", text: DECISION_CONTEXT }] },
+      { role: "developer", content: [{ type: "input_text", text: buildDecisionContext(scenario) }] },
       {
         role: "user",
         content: [
@@ -336,7 +262,7 @@ export function decisionRequest(history: string[], latest: string, lastSpeaker: 
             type: "input_text",
             text:
               `Recent conversation:\n${history.join("\n") || "(just started)"}\n\n` +
-              `Last spouse to speak: ${lastSpeaker ? PROFILES[lastSpeaker].name : "nobody yet"}\n` +
+              `Last client to speak: ${lastChar ? lastChar.name : "nobody yet"}\n` +
               `Adviser's latest words: "${latest}"`,
           },
         ],
@@ -346,14 +272,17 @@ export function decisionRequest(history: string[], latest: string, lastSpeaker: 
       {
         type: "choice",
         name: "speaker",
-        instructions: "Which spouse should answer the adviser's latest words?",
-        choices: SPEAKER_CHOICES,
+        instructions: "Which client character should answer the adviser's latest words?",
+        choices: scenario.characters.map((c) => ({
+          value: c.id,
+          description: c.topics || `${c.name} (${c.role})`,
+        })),
       },
       {
         type: "predicate",
         name: "chime_in",
         instructions:
-          "After that spouse answers, would the other spouse naturally add one brief reaction, because they clearly disagree (for example about risk) or the topic is emotional and shared? Usually not.",
+          "After that character answers, would another character naturally add one brief reaction, because they clearly disagree or the topic is emotional and shared? Usually not.",
       },
     ],
   };
@@ -367,23 +296,29 @@ type DecisionAnswer = {
   probabilities?: { value?: unknown; probability?: number }[];
 };
 
-/** Read the two answers; null when the speaker answer is missing or refused. */
-export function parseDecision(body: { answers?: DecisionAnswer[] }): SpeakerDecision | null {
+/** Read the two answers; null when the speaker answer is missing or invalid. */
+export function parseDecision(
+  body: { answers?: DecisionAnswer[] },
+  validSpeakers: readonly Speaker[],
+): SpeakerDecision | null {
+  const allowed = new Set(validSpeakers);
   const answers = body.answers ?? [];
   const who = answers.find((a) => a.name === "speaker");
-  if (!who || who.type !== "choice" || (who.choice !== "tony" && who.choice !== "antonella")) return null;
+  if (!who || who.type !== "choice" || typeof who.choice !== "string" || !allowed.has(who.choice)) return null;
   const probabilities: Partial<Record<Speaker, number>> = {};
   for (const p of who.probabilities ?? []) {
-    if ((p.value === "tony" || p.value === "antonella") && typeof p.probability === "number") {
+    if (typeof p.value === "string" && allowed.has(p.value) && typeof p.probability === "number") {
       probabilities[p.value] = p.probability;
     }
   }
   const chime = answers.find((a) => a.name === "chime_in");
-  const chimeIn = chime?.type === "predicate" && typeof chime.probability === "number" && chime.probability >= CHIME_IN_THRESHOLD;
+  const chimeIn =
+    chime?.type === "predicate" && typeof chime.probability === "number" && chime.probability >= CHIME_IN_THRESHOLD;
   return { speaker: who.choice, chimeIn, probabilities };
 }
 
 async function decideSpeaker(
+  scenario: ScenarioPlan,
   history: string[],
   latest: string,
   lastSpeaker: Speaker | null,
@@ -395,72 +330,63 @@ async function decideSpeaker(
       "Content-Type": "application/json",
     },
     signal: AbortSignal.timeout(DECISION_TIMEOUT_MS),
-    body: JSON.stringify(decisionRequest(history, latest, lastSpeaker)),
+    body: JSON.stringify(decisionRequest(scenario, history, latest, lastSpeaker)),
   });
   if (!response.ok) {
     throw new Error(`Decisions API HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`);
   }
-  return parseDecision((await response.json()) as { answers?: DecisionAnswer[] });
+  return parseDecision(
+    (await response.json()) as { answers?: DecisionAnswer[] },
+    scenario.characters.map((c) => c.id),
+  );
 }
 
-/** "tony 12% / antonella 88%" for logs, the page and the transcript. */
-function formatProbabilities(p: Partial<Record<Speaker, number>>): string {
-  return (["tony", "antonella"] as const)
+function formatProbabilities(p: Partial<Record<Speaker, number>>, speakerIds: Speaker[]): string {
+  return speakerIds
     .filter((s) => typeof p[s] === "number")
     .map((s) => `${s} ${Math.round(p[s]! * 100)}%`)
     .join(" / ");
 }
 
-// Mohammed's original version asked gpt-5.4-mini through the Responses API for
-// JSON; it is in git history at 2f3aed1.
-
-/** One spouse: a GPT-Live bridge and the avatar it drives. */
-class Spouse implements GptLiveEvents {
+/** One character: a GPT-Live bridge and the LiveAvatar it drives. */
+class Participant implements GptLiveEvents {
   readonly bridge: GptLiveBridge;
   readonly media: MediaServerLeg;
   ready = false;
-  /** Last time this spouse's SPEECH (not silence) was forwarded to its avatar. */
   lastVoicedAt: number | null = null;
-
-  /** Retrieval is on when the preset has knowledge to search. */
   readonly retrieval: boolean;
 
   constructor(
-    readonly profile: Profile,
+    readonly profile: CharacterProfile,
     readonly upstream: StartedSession,
     private readonly meeting: CoupleSession,
-    readonly persona: string,
-    readonly knowledge: SpouseKnowledge,
+    allCharacters: CharacterProfile[],
     priorHistory: string[] = [],
   ) {
     const log = (msg: string) => meeting.log(`${profile.name}: ${msg}`);
     this.media = new MediaServerLeg(upstream.wsUrl, log);
-    this.retrieval = knowledge.collections.length > 0;
+    this.retrieval = profile.knowledge.collections.length > 0;
     const greeting =
       priorHistory.length > 0 && profile.greeting ? CONTINUATION_GREETING : profile.greeting;
     this.bridge = new GptLiveBridge(this, log, {
       instructions:
-        persona +
-        knowledgeBlock(knowledge) +
+        profile.persona +
+        knowledgeBlock(profile.knowledge) +
         priorContextBlock(priorHistory) +
-        meetingRules(profile) +
-        (this.retrieval ? delegationPolicy(profile) : ""),
+        meetingRules(profile, allCharacters) +
+        (this.retrieval ? delegationPolicy(profile, allCharacters) : ""),
       greeting,
       voice: profile.voice,
-      responsesInstructions: responsesInstructions(profile, persona),
+      responsesInstructions: responsesInstructions(profile),
       tools: false,
-      // With knowledge to search, delegated turns come to this app, which
-      // asks Open WebUI; without it, OpenAI's Responses model answers them
-      // from the persona, as before.
       delegation: this.retrieval ? "client" : "responses",
     });
   }
 
   get who(): Speaker {
-    return this.profile.who;
+    return this.profile.id;
   }
 
-  /** Send audio to the avatar; returns whether the chunk was speech. */
   forward(audioB64: string, voiced = isVoiced(audioB64)): boolean {
     if (voiced) this.lastVoicedAt = Date.now();
     this.media.speak(audioB64);
@@ -469,13 +395,13 @@ class Spouse implements GptLiveEvents {
 
   onReady(): void {
     this.ready = true;
-    this.meeting.onSpouseReady();
+    this.meeting.onParticipantReady();
   }
   onAudio(audioB64: string): void {
-    this.meeting.onSpouseAudio(this, audioB64);
+    this.meeting.onParticipantAudio(this, audioB64);
   }
   onTurn(turn: Turn): void {
-    this.meeting.onSpouseTurn(this, turn);
+    this.meeting.onParticipantTurn(this, turn);
   }
   onUserTurnStarted(): void {
     this.meeting.onAdviserStarted(this);
@@ -494,29 +420,39 @@ class Spouse implements GptLiveEvents {
 
 export class CoupleSession implements LiveSession {
   readonly sessionId = randomUUID();
+  readonly stopToken = randomUUID();
+  readonly createdAt = Date.now();
   lastActivityAt = Date.now();
-  readonly spouses: Record<Speaker, Spouse>;
+  readonly ownerUserId: string | null;
+
+  /** Map of speaker ID → Participant. */
+  readonly participants: Record<Speaker, Participant> = {};
+  /** Alias kept for backward compatibility with existing tests/callers. */
+  get spouses(): Record<Speaker, Participant> {
+    return this.participants;
+  }
+
+  readonly speakerIds: Speaker[];
+  private readonly isMulti: boolean;
+  private readonly ear: Speaker;
+
   /** Set once the meeting has been saved as an Open WebUI chat (at stop). */
   openWebUIChatId: string | null = null;
 
   private frontend: WebSocket | null = null;
   private stopping = false;
   private readyEmitted = false;
-
-  /** The adviser transcript is taken from ONE spouse's input transcript (both hear the same mic). */
-  private readonly ear: Speaker = "tony";
   private readonly history: string[] = [];
-  /** The adviser's words so far in the current round (any routing). */
   private adviserNow = "";
-  /** One Open WebUI search per question, shared by both spouses. */
   private readonly searches = new Map<string, Promise<Chunk[]>>();
 
   // ── floor state ──
-  private floor: Speaker | null = "tony"; // Tony greets first
+  private floor: Speaker | null;
   private floorSource = "greeting";
   private lastSpeaker: Speaker | null = null;
+  private lastDecisionProbs: Partial<Record<Speaker, number>> = {};
   private round = 0;
-  private held: Record<Speaker, string[]> = { tony: [], antonella: [] };
+  private held: Record<Speaker, string[]> = {};
   private firstHeld: Speaker | null = null;
   private holdTimer: NodeJS.Timeout | null = null;
   private decideTimer: NodeJS.Timeout | null = null;
@@ -533,75 +469,110 @@ export class CoupleSession implements LiveSession {
   private interruptWatch: NodeJS.Timeout | null = null;
   private lastInterruptAt: number | null = null;
 
-  // ── handoffs (Park) ──
-  /** Spouse-to-spouse handoffs since the adviser last spoke. */
+  // ── handoffs ──
   private handoffs = 0;
+
+  // ── duration guardrails ──
+  private warningTimer: NodeJS.Timeout | null = null;
+  private maxDurationTimer: NodeJS.Timeout | null = null;
 
   // ── transcript ──
   readonly transcript = new TranscriptRecorder();
   private readonly startedAt = new Date();
 
   constructor(
-    tony: StartedSession,
-    antonella: StartedSession,
-    private readonly personas: Personas,
-    private readonly onDead: (sessionId: string) => void,
-    /** The signed-in student, for saving the meeting as their Open WebUI chat (null = local file only). */
+    readonly scenario: ScenarioPlan,
+    upstreams: Record<Speaker, StartedSession>,
+    private readonly onDead: (sessionId: string, reason?: string) => void,
     private readonly student: { token: string; user: OpenWebUIUser | null } | null = null,
-    /** Open WebUI model id the saved chat is filed under (e.g. "family-beckham"). */
-    private readonly familyModel: string = config.openwebui.familyModel,
-    /** Existing Open WebUI chat id to append to when launched from a chat session (null = create new chat). */
     private readonly targetChatId: string | null = null,
-    /** Prior conversation lines loaded from the existing Open WebUI chat, if any. */
     priorHistory: string[] = [],
   ) {
+    if (scenario.characters.length === 0) {
+      throw new Error("ScenarioPlan must have at least one character");
+    }
+    this.ownerUserId = student?.user?.id ?? null;
+    this.speakerIds = scenario.characters.map((c) => c.id);
+    this.isMulti = this.speakerIds.length > 1;
+    this.ear = this.speakerIds[0]!;
+    this.floor = this.speakerIds[0]!;
     for (const line of priorHistory.slice(-HISTORY_LINES)) this.pushHistory(line);
-    this.spouses = {
-      tony: new Spouse(PROFILES.tony, tony, this, personas.text.tony, personas.knowledge.tony, priorHistory),
-      antonella: new Spouse(PROFILES.antonella, antonella, this, personas.text.antonella, personas.knowledge.antonella, priorHistory),
-    };
+    for (const c of scenario.characters) {
+      const up = upstreams[c.id];
+      if (!up) throw new Error(`Missing upstream LiveAvatar session for character "${c.id}"`);
+      this.participants[c.id] = new Participant(c, up, this, scenario.characters, priorHistory);
+      this.held[c.id] = [];
+    }
   }
 
   get upstreamIds(): string[] {
-    return [this.spouses.tony.upstream.sessionId, this.spouses.antonella.upstream.sessionId];
+    return this.speakerIds.map((id) => this.participants[id]!.upstream.sessionId);
   }
 
   start(): void {
-    for (const spouse of Object.values(this.spouses)) {
-      void this.runLeg(`${spouse.profile.name} media server`, () => spouse.media.run());
-      void this.runLeg(`${spouse.profile.name} GPT-Live`, async () => {
-        if (!(await spouse.media.waitUntilReady(MEDIA_READY_TIMEOUT_MS))) {
-          this.emit({ type: "error", message: `${spouse.profile.name}'s avatar could not be reached — start again` });
+    // Hard exam/billing duration cap + advance warning.
+    const maxMs = config.security.maxSessionDurationMs;
+    const warnBefore = config.security.sessionWarningBeforeEndMs;
+    if (maxMs > warnBefore) {
+      const mins = Math.max(1, Math.round(warnBefore / 60_000));
+      this.warningTimer = setTimeout(() => {
+        if (this.stopping) return;
+        this.emit({
+          type: "warning",
+          message: `This avatar meeting will end automatically in ${mins} minute${mins === 1 ? "" : "s"} and save your transcript.`,
+        });
+      }, maxMs - warnBefore);
+      this.warningTimer.unref();
+    }
+    this.maxDurationTimer = setTimeout(() => {
+      if (this.stopping) return;
+      this.log("max session duration reached — ending meeting");
+      this.emit({ type: "warning", message: "Maximum meeting duration reached — saving transcript." });
+      this.onDead(this.sessionId, "max_duration");
+    }, maxMs);
+    this.maxDurationTimer.unref();
+
+    for (const participant of Object.values(this.participants)) {
+      void this.runLeg(`${participant.profile.name} media server`, () => participant.media.run());
+      void this.runLeg(`${participant.profile.name} GPT-Live`, async () => {
+        if (!(await participant.media.waitUntilReady(MEDIA_READY_TIMEOUT_MS))) {
+          this.emit({
+            type: "error",
+            message: `${participant.profile.name}'s avatar could not be reached — please try starting again`,
+          });
           return;
         }
-        await spouse.bridge.run();
+        await participant.bridge.run();
       });
     }
   }
 
   async stop(reason = "stopped"): Promise<void> {
+    if (this.stopping) return;
     this.stopping = true;
-    for (const t of [this.holdTimer, this.decideTimer, this.interruptWatch]) if (t) clearTimeout(t);
-    await Promise.all(Object.values(this.spouses).map((s) => s.bridge.close()));
-    for (const s of Object.values(this.spouses)) s.media.close();
+    for (const t of [this.holdTimer, this.decideTimer, this.interruptWatch, this.warningTimer, this.maxDurationTimer]) {
+      if (t) clearTimeout(t);
+    }
+    await Promise.all(Object.values(this.participants).map((p) => p.bridge.close()));
+    for (const p of Object.values(this.participants)) p.media.close();
     this.frontend = null;
     this.openWebUIChatId = await this.saveToOpenWebUI();
     this.saveTranscript(reason, this.openWebUIChatId);
   }
 
-  /**
-   * Save the meeting as an ordinary Open WebUI chat owned by the student, so
-   * it appears in their sidebar and in the grading extraction. Never throws
-   * into teardown; returns the chat id, or null when not saved.
-   */
   private async saveToOpenWebUI(): Promise<string | null> {
     if (!this.student || !config.openwebui.baseUrl) {
-      this.log("not saved to Open WebUI: no student sign-in (open the meeting from Open WebUI's \"Talk to the avatar\" button)");
+      this.log('not saved to Open WebUI: no student sign-in (open from Open WebUI\'s "Talk to the avatar" button)');
       return null;
     }
-    const models = { tony: this.familyModel, antonella: this.familyModel };
-    const names = { tony: PROFILES.tony.name, antonella: PROFILES.antonella.name };
     if (this.transcript.list().filter((t) => t.text.trim()).length === 0) return null;
+
+    const models: Record<Speaker, string> = {};
+    const names: Record<Speaker, string> = {};
+    for (const c of this.scenario.characters) {
+      models[c.id] = this.scenario.modelId;
+      names[c.id] = c.name;
+    }
 
     if (this.targetChatId) {
       try {
@@ -622,7 +593,7 @@ export class CoupleSession implements LiveSession {
 
     const day = this.startedAt.toISOString().slice(0, 16).replace("T", " ");
     const chat = this.transcript.toOpenWebUIChat({
-      title: `[Avatar] The Beckhams — ${day} UTC`,
+      title: `[Avatar] ${this.scenario.title} — ${day} UTC`,
       models,
       names,
     });
@@ -632,21 +603,23 @@ export class CoupleSession implements LiveSession {
       this.log(`saved to Open WebUI as chat ${id}${this.student.user ? ` for ${this.student.user.email}` : ""}`);
       return id;
     } catch (err) {
-      this.log(`Open WebUI save FAILED (the local transcript still has it): ${err instanceof Error ? err.message : err}`);
+      this.log(`Open WebUI save FAILED (local transcript preserved): ${err instanceof Error ? err.message : err}`);
       return null;
     }
   }
 
-  /** Write the meeting's transcript (transcript.ts). Never throws into teardown. */
   private saveTranscript(reason: string, openWebUIChatId: string | null = null): void {
     const t = config.transcripts;
     const u = this.student?.user;
     try {
       const file = this.transcript.save(t.dir, {
         sessionId: this.sessionId,
+        scenarioTitle: this.scenario.title,
+        modelId: this.scenario.modelId,
+        speakerIds: this.speakerIds,
         model: config.gptlive.model,
-        decisionModel: config.couple.decisionModel,
-        personaSource: this.personas.source,
+        decisionModel: this.isMulti ? config.couple.decisionModel : "none",
+        personaSource: this.scenario.source,
         student: u ? { id: u.id, name: u.name, email: u.email } : { id: t.studentId, name: t.studentName, email: t.studentEmail },
         startedAt: this.startedAt,
         endedAt: new Date(),
@@ -670,30 +643,41 @@ export class CoupleSession implements LiveSession {
     if (this.frontend === ws) this.frontend = null;
   }
 
-  /** The adviser's mic goes to both spouses. */
   sendMicAudio(audioB64: string): void {
     this.lastActivityAt = Date.now();
-    this.spouses.tony.bridge.sendMicAudio(audioB64);
-    this.spouses.antonella.bridge.sendMicAudio(audioB64);
+    for (const p of Object.values(this.participants)) {
+      p.bridge.sendMicAudio(audioB64);
+    }
   }
 
-  // ── events from the spouses ───────────────────────────────────────────────
+  // ── events from participants ──────────────────────────────────────────────
 
-  onSpouseReady(): void {
-    if (this.readyEmitted || !this.spouses.tony.ready || !this.spouses.antonella.ready) return;
+  onParticipantReady(): void {
+    if (this.readyEmitted || !Object.values(this.participants).every((p) => p.ready)) return;
     this.readyEmitted = true;
-    this.log(`both spouses ready (personas: ${this.personas.source})`);
+    this.log(`all ${this.speakerIds.length} participant(s) ready (${this.scenario.source})`);
     this.emit({ type: "ready" });
-    this.emit({ type: "floor", speaker: "tony", why: "greeting" });
-    this.transcript.floorChange("tony", "greeting");
+    const lead = this.speakerIds[0]!;
+    this.emit({ type: "floor", speaker: lead, why: "greeting" });
+    this.transcript.floorChange(lead, "greeting");
   }
 
-  onSpouseAudio(spouse: Spouse, audioB64: string): void {
-    const who = spouse.who;
+  onParticipantAudio(participant: Participant, audioB64: string): void {
+    const who = participant.who;
     const voiced = isVoiced(audioB64);
+
+    // Single-speaker fast path: always forward directly.
+    if (!this.isMulti) {
+      participant.forward(audioB64, voiced);
+      if (voiced) {
+        this.lastSpeaker = who;
+        this.spokeThisRound.add(who);
+      }
+      return;
+    }
+
     if (this.floor === who) {
-      // Silence is forwarded too: it keeps the avatar's timing natural.
-      spouse.forward(audioB64, voiced);
+      participant.forward(audioB64, voiced);
       if (voiced) {
         this.lastSpeaker = who;
         this.spokeThisRound.add(who);
@@ -704,69 +688,88 @@ export class CoupleSession implements LiveSession {
       if (voiced) this.markSuppressed(who);
       return;
     }
-    // Undecided: hold a reply (from its first spoken chunk on, pauses
-    // included) until the decision lands or the wait runs out. Pure silence
-    // before anyone speaks is just dropped.
-    if (!voiced && this.held[who].length === 0) return;
-    this.held[who].push(audioB64);
+    if (!voiced && (this.held[who]?.length ?? 0) === 0) return;
+    (this.held[who] ??= []).push(audioB64);
     this.firstHeld ??= who;
     this.holdTimer ??= setTimeout(() => {
       this.holdTimer = null;
       if (this.floor !== null) return;
       const fallback =
-        namedSpeaker(this.decidedText) ??
-        (this.held.tony.length && this.held.antonella.length ? this.firstHeld : null) ??
-        (this.held.tony.length ? "tony" : "antonella");
-      this.setFloor(fallback ?? "tony", "decision too slow — first to answer");
+        namedSpeaker(this.decidedText, this.scenario.characters) ??
+        this.firstHeld ??
+        this.speakerIds.find((id) => (this.held[id]?.length ?? 0) > 0) ??
+        this.speakerIds[0]!;
+      this.setFloor(fallback, "decision too slow — first to answer");
     }, DECISION_WAIT_MS);
   }
 
-  onSpouseTurn(spouse: Spouse, turn: Turn): void {
+  onParticipantTurn(participant: Participant, turn: Turn): void {
     if (turn.role === "user") {
-      if (spouse.who === this.ear) this.onAdviserTurn(turn);
+      if (participant.who === this.ear) this.onAdviserTurn(turn);
       return;
     }
-    const who = spouse.who;
-    // Only what was actually heard goes to the transcript and the partner.
-    if (this.floor !== who && !this.spokeThisRound.has(who)) return;
+    const who = participant.who;
+    if (this.isMulti && this.floor !== who && !this.spokeThisRound.has(who)) return;
     const id = `${who}_${turn.id}`;
     this.emit({ type: "turn", ...turn, id, speaker: who });
     this.transcript.record(id, who, turn.text, turn.done);
     if (!turn.done || !turn.text.trim()) return;
 
-    const p = spouse.profile;
+    const p = participant.profile;
     const said = turn.text.trim().slice(0, 600);
     this.pushHistory(`${p.name}: ${said}`);
-    this.spouses[p.other].bridge.append("thinking", `(${p.name} just said to the adviser: "${said}")`);
 
-    if (this.chimeIn && this.chimedRound !== this.round && this.floor === who) {
-      this.chimedRound = this.round;
-      this.log(`${PROFILES[p.other].name} chimes in after ${p.name}`);
-      this.setFloor(p.other, "chime-in");
-      this.spouses[p.other].bridge.append(
-        "instructions",
-        `Your ${PROFILES[p.other].otherRelation} ${p.name} just answered the adviser. Add one short, natural sentence from your own point of view, then stop and let the adviser continue.`,
-      );
-      return;
+    if (!this.isMulti) return;
+
+    // Share what this speaker said as silent context to every other participant.
+    for (const otherId of this.speakerIds) {
+      if (otherId === who) continue;
+      this.participants[otherId]!.bridge.append("thinking", `(${p.name} just said to the adviser: "${said}")`);
     }
 
-    // Park's handoff: the spouse who just spoke asked the other directly.
-    if (this.floor === who && this.handoffs < MAX_HANDOFFS && handsOffTo(said, p.otherName)) {
-      this.handoffs += 1;
-      this.log(`handoff ${p.name} → ${p.otherName} (${this.handoffs}/${MAX_HANDOFFS})`);
-      this.setFloor(p.other, "handoff");
-      this.spouses[p.other].bridge.append(
-        "instructions",
-        `Your ${PROFILES[p.other].otherRelation} ${p.name} just spoke to you directly: "${said}". Answer ${p.name} now, briefly and in your own words, then let the adviser continue.`,
-      );
+    if (this.chimeIn && this.chimedRound !== this.round && this.floor === who) {
+      const chimer = this.pickChimeInSpeaker(who);
+      if (chimer) {
+        this.chimedRound = this.round;
+        const chimerProfile = this.participants[chimer]!.profile;
+        this.log(`${chimerProfile.name} chimes in after ${p.name}`);
+        this.setFloor(chimer, "chime-in");
+        this.participants[chimer]!.bridge.append(
+          "instructions",
+          `${p.name} just answered the adviser. Add one short, natural sentence from your own point of view, then stop and let the adviser continue.`,
+        );
+        return;
+      }
+    }
+
+    // Character-to-character handoff.
+    if (this.floor === who && this.handoffs < MAX_HANDOFFS) {
+      for (const otherId of this.speakerIds) {
+        if (otherId === who) continue;
+        const otherProfile = this.participants[otherId]!.profile;
+        if (handsOffTo(said, otherProfile.name)) {
+          this.handoffs += 1;
+          this.log(`handoff ${p.name} → ${otherProfile.name} (${this.handoffs}/${MAX_HANDOFFS})`);
+          this.setFloor(otherId, "handoff");
+          this.participants[otherId]!.bridge.append(
+            "instructions",
+            `${p.name} just spoke to you directly: "${said}". Answer ${p.name} now, briefly and in your own words, then let the adviser continue.`,
+          );
+          break;
+        }
+      }
     }
   }
 
-  /** A new adviser turn opened (from the ear's transcript): new round. */
-  onAdviserStarted(spouse: Spouse): void {
-    if (spouse.who !== this.ear) return;
+  /** Backward-compatible alias for tests calling `onSpouseTurn`. */
+  onSpouseTurn(participant: Participant, turn: Turn): void {
+    this.onParticipantTurn(participant, turn);
+  }
+
+  onAdviserStarted(participant: Participant): void {
+    if (participant.who !== this.ear) return;
     this.round += 1;
-    this.handoffs = 0; // the adviser has the floor again
+    this.handoffs = 0;
     if (this.decideTimer) clearTimeout(this.decideTimer);
     this.decideTimer = null;
     this.latestAdviserText = "";
@@ -776,9 +779,15 @@ export class CoupleSession implements LiveSession {
     this.spokeThisRound.clear();
     this.suppressedThisRound.clear();
     this.dropHeld();
-    // Someone still talking through the adviser's "mm-hmm" keeps the floor
-    // until the decision says otherwise; otherwise the floor is open.
-    const s = this.lastSpeaker ? this.spouses[this.lastSpeaker] : null;
+
+    if (!this.isMulti) {
+      this.floor = this.speakerIds[0]!;
+      this.floorSource = "single";
+      this.watchBargeIn();
+      return;
+    }
+
+    const s = this.lastSpeaker ? this.participants[this.lastSpeaker] : null;
     const continuing = s?.lastVoicedAt != null && Date.now() - s.lastVoicedAt < CONTINUING_MS;
     this.floor = continuing ? this.lastSpeaker : null;
     this.floorSource = continuing ? "continuing" : "open";
@@ -787,52 +796,48 @@ export class CoupleSession implements LiveSession {
 
   // ── delegated turns (Open WebUI knowledge) ────────────────────────────────
 
-  /**
-   * A spouse's GPT-Live handed the turn to us and is saying "hmm…". Search
-   * Open WebUI's knowledge for the adviser's question, turn the hits into
-   * what the spouse would say, and hand it back as commentary (GPT-Live says
-   * it in its own voice). The delegation has no task text, so the question is
-   * the adviser's words this round.
-   */
-  async onDelegation(spouse: Spouse, delegationId: string): Promise<void> {
+  async onDelegation(participant: Participant, delegationId: string): Promise<void> {
     const round = this.round;
     const question =
       this.adviserNow ||
       [...this.history].reverse().find((l) => l.startsWith("Adviser"))?.replace(/^Adviser[^:]*:\s*/, "") ||
       "";
-    const p = spouse.profile;
+    const p = participant.profile;
     const started = Date.now();
     const record = (outcome: "answered" | "stale" | "failed", chunks: Chunk[]) => {
       const ms = Date.now() - started;
       const sources = [...new Set(chunks.map((c) => c.source))];
-      this.transcript.retrieval({ speaker: spouse.who, question, sources, ms, outcome });
-      this.log(`${p.name}: delegated turn ${outcome} in ${ms}ms (${chunks.length} chunks${sources.length ? `: ${sources.join(", ")}` : ""}) for "${question.slice(0, 60)}"`);
+      this.transcript.retrieval({ speaker: participant.who, question, sources, ms, outcome });
+      this.log(
+        `${p.name}: delegated turn ${outcome} in ${ms}ms (${chunks.length} chunks${sources.length ? `: ${sources.join(", ")}` : ""}) for "${question.slice(0, 60)}"`,
+      );
     };
 
-    // The partner holds the floor: this spouse's reply would be dropped at the
-    // gate anyway. Release the delegation silently and skip the work.
-    if (this.floor !== null && this.floor !== spouse.who) {
-      spouse.bridge.append("thinking", `(${p.otherName} is answering this one.)`, delegationId);
+    if (this.isMulti && this.floor !== null && this.floor !== participant.who) {
+      const holderName = this.participants[this.floor]?.profile.name ?? "another client";
+      participant.bridge.append("thinking", `(${holderName} is answering this one.)`, delegationId);
       record("stale", []);
       return;
     }
 
     let chunks: Chunk[] = [];
     try {
-      chunks = await this.search(spouse.knowledge.collections, question);
-      const answer = await composeAnswer(p, spouse.persona, this.history.slice(-HISTORY_LINES), question, chunks);
+      chunks = await this.search(p.knowledge.collections, question);
+      const answer = await composeAnswer(p, this.history.slice(-HISTORY_LINES), question, chunks);
       if (round !== this.round || this.stopping) {
-        // The adviser moved on; an answer to the old question would be odd.
-        spouse.bridge.append("thinking", "(The adviser moved on; that earlier question no longer needs an answer.)", delegationId);
+        participant.bridge.append(
+          "thinking",
+          "(The adviser moved on; that earlier question no longer needs an answer.)",
+          delegationId,
+        );
         record("stale", chunks);
         return;
       }
-      spouse.bridge.append("commentary", answer, delegationId);
+      participant.bridge.append("commentary", answer, delegationId);
       record("answered", chunks);
     } catch (err) {
       this.log(`${p.name}: delegated turn failed: ${err instanceof Error ? err.message : err}`);
-      // Never leave the spouse hanging on "hmm…".
-      spouse.bridge.append(
+      participant.bridge.append(
         "commentary",
         `${p.name} can't remember that detail right now and says so briefly, offering to look it up at home.`,
         delegationId,
@@ -860,22 +865,30 @@ export class CoupleSession implements LiveSession {
     this.emit({ type: "turn", ...turn, id });
     this.transcript.record(id, "adviser", turn.text, turn.done);
 
-    // Park's backchannel rule: "mm-hmm" over a spouse who is still talking is
-    // listening, not a question. The speaker keeps the floor; nobody routes it.
-    const talking = this.lastSpeaker ? this.spouses[this.lastSpeaker] : null;
+    if (!this.isMulti) {
+      if (turn.done && turn.text.trim()) this.pushHistory(`Adviser: ${turn.text.trim()}`);
+      return;
+    }
+
+    const talking = this.lastSpeaker ? this.participants[this.lastSpeaker] : null;
     const stillTalking =
       talking?.lastVoicedAt != null && Date.now() - talking.lastVoicedAt < BACKCHANNEL_WINDOW_MS;
-    if (turn.done && stillTalking && this.lastSpeaker && isBackchannel(turn.text) && !namedSpeaker(turn.text)) {
-      this.pushHistory(`Adviser (while ${PROFILES[this.lastSpeaker].name} was talking): ${turn.text.trim()}`);
+    if (
+      turn.done &&
+      stillTalking &&
+      this.lastSpeaker &&
+      isBackchannel(turn.text) &&
+      !namedSpeaker(turn.text, this.scenario.characters)
+    ) {
+      const talkingName = this.participants[this.lastSpeaker]!.profile.name;
+      this.pushHistory(`Adviser (while ${talkingName} was talking): ${turn.text.trim()}`);
       if (this.floor !== this.lastSpeaker) this.setFloor(this.lastSpeaker, "backchannel");
       return;
     }
     if (turn.done && turn.text.trim()) this.pushHistory(`Adviser: ${turn.text.trim()}`);
 
-    const named = namedSpeaker(turn.text);
+    const named = namedSpeaker(turn.text, this.scenario.characters);
     if (named) {
-      // Latest name wins ("Tony — actually, Antonella?"), unless the first
-      // named spouse has already started answering.
       const current = this.floor;
       const answering = current !== null && current !== named && this.spokeThisRound.has(current);
       if (!answering && (current !== named || this.floorSource !== "named")) this.setFloor(named, "named");
@@ -906,7 +919,7 @@ export class CoupleSession implements LiveSession {
     this.lastDecisionAt = started;
     let result: SpeakerDecision | null = null;
     try {
-      result = await decideSpeaker(this.history.slice(-HISTORY_LINES), text, this.lastSpeaker);
+      result = await decideSpeaker(this.scenario, this.history.slice(-HISTORY_LINES), text, this.lastSpeaker);
     } catch (err) {
       this.log(`decision failed: ${err instanceof Error ? err.message : err}`);
     }
@@ -915,24 +928,20 @@ export class CoupleSession implements LiveSession {
       this.log(`decision returned nothing usable (${ms}ms)`);
       return;
     }
-    // A new adviser turn began: this answer is about the old one.
     if (round !== this.round || this.stopping) return;
-    // An older (shorter-text) decision is still useful while the floor is
-    // open; once someone holds it, only the newest decision may change it.
     if (seq !== this.decisionSeq && this.floor !== null) return;
-    const odds = formatProbabilities(result.probabilities);
+    const odds = formatProbabilities(result.probabilities, this.speakerIds);
     this.log(
       `decision: ${result.speaker}${result.chimeIn ? " +chime-in" : ""} in ${ms}ms` +
         `${odds ? ` (${odds})` : ""} for "${text.slice(0, 60)}"`,
     );
     if (this.floorSource === "named") return;
     this.chimeIn = result.chimeIn;
-    // Don't yank the floor from someone already answering this round.
+    this.lastDecisionProbs = result.probabilities;
     if (this.floor && this.floor !== result.speaker && this.spokeThisRound.has(this.floor)) {
-      this.log(`decision ignored: ${PROFILES[this.floor].name} is already answering`);
+      this.log(`decision ignored: ${this.participants[this.floor]!.profile.name} is already answering`);
       return;
     }
-    // e.g. "gpt-6-luna in 180ms [tony 12% / antonella 88%] (+chime-in)"
     this.setFloor(
       result.speaker,
       `${config.couple.decisionModel} in ${Date.now() - started}ms` +
@@ -940,34 +949,48 @@ export class CoupleSession implements LiveSession {
     );
   }
 
+  private pickChimeInSpeaker(current: Speaker): Speaker | null {
+    const others = this.speakerIds.filter((id) => id !== current);
+    if (others.length === 0) return null;
+    if (others.length === 1) return others[0]!;
+    // For 3+ characters, pick the runner-up by decision probability.
+    return [...others].sort((a, b) => (this.lastDecisionProbs[b] ?? 0) - (this.lastDecisionProbs[a] ?? 0))[0]!;
+  }
+
   private setFloor(who: Speaker, why: string): void {
     if (this.holdTimer) {
       clearTimeout(this.holdTimer);
       this.holdTimer = null;
     }
-    const other: Speaker = who === "tony" ? "antonella" : "tony";
     const changed = this.floor !== who;
     this.floor = who;
     this.floorSource = why === "named" ? "named" : why;
-    // Shown in the page and kept in the transcript, changed or confirmed.
     this.emit({ type: "floor", speaker: who, why });
     this.transcript.floorChange(who, why);
     if (changed) {
-      this.log(`floor → ${PROFILES[who].name} (${why})`);
-      // The other avatar may still be playing queued speech: cut it.
-      const o = this.spouses[other];
-      if (o.lastVoicedAt !== null && Date.now() - o.lastVoicedAt < YIELD_STALE_MS) o.media.interrupt();
+      this.log(`floor → ${this.participants[who]!.profile.name} (${why})`);
+      for (const otherId of this.speakerIds) {
+        if (otherId === who) continue;
+        const o = this.participants[otherId]!;
+        if (o.lastVoicedAt !== null && Date.now() - o.lastVoicedAt < YIELD_STALE_MS) o.media.interrupt();
+      }
     }
-    // Flush the winner's held reply; the loser's is dropped. (Held audio
-    // always starts with speech, so non-empty means they really answered.)
-    const winner = this.spouses[who];
-    for (const chunk of this.held[who]) winner.forward(chunk);
-    if (this.held[who].length) {
+    const winner = this.participants[who]!;
+    const winnerHeld = this.held[who] ?? [];
+    for (const chunk of winnerHeld) winner.forward(chunk);
+    if (winnerHeld.length) {
       this.lastSpeaker = who;
       this.spokeThisRound.add(who);
     }
-    if (this.held[other].length) this.markSuppressed(other);
-    this.held = { tony: [], antonella: [] };
+    for (const otherId of this.speakerIds) {
+      if (otherId === who) continue;
+      if ((this.held[otherId]?.length ?? 0) > 0) this.markSuppressed(otherId);
+    }
+    this.resetHeld();
+  }
+
+  private resetHeld(): void {
+    for (const id of this.speakerIds) this.held[id] = [];
     this.firstHeld = null;
   }
 
@@ -976,18 +999,16 @@ export class CoupleSession implements LiveSession {
       clearTimeout(this.holdTimer);
       this.holdTimer = null;
     }
-    this.held = { tony: [], antonella: [] };
-    this.firstHeld = null;
+    this.resetHeld();
   }
 
-  /** Tell a spouse (once per round) that their reply was not heard. */
   private markSuppressed(who: Speaker): void {
     if (this.suppressedThisRound.has(who)) return;
     this.suppressedThisRound.add(who);
-    const p = PROFILES[who];
-    this.spouses[who].bridge.append(
+    const holderName = this.floor ? (this.participants[this.floor]?.profile.name ?? "another client") : "another client";
+    this.participants[who]!.bridge.append(
       "thinking",
-      `(${p.otherName} is answering the adviser this time, not you. Your own reply was not heard by anyone, so do not continue or repeat it. Listen to ${p.otherName}.)`,
+      `(${holderName} is answering the adviser this time, not you. Your own reply was not heard by anyone, so do not continue or repeat it. Listen to ${holderName}.)`,
     );
   }
 
@@ -999,7 +1020,7 @@ export class CoupleSession implements LiveSession {
       this.interruptWatch = null;
       const who = this.lastSpeaker;
       if (!who || this.stopping) return;
-      const s = this.spouses[who];
+      const s = this.participants[who]!;
       if (s.lastVoicedAt === null) return;
       if (this.lastInterruptAt !== null && Date.now() - this.lastInterruptAt < INTERRUPT_COOLDOWN_MS) return;
       const quietFor = Date.now() - s.lastVoicedAt;
@@ -1009,8 +1030,6 @@ export class CoupleSession implements LiveSession {
       s.media.interrupt();
       this.emit({ type: "interrupted", speaker: who });
       this.transcript.markInterrupted(who);
-      // Park's cut-off notice: GPT-Live believes it said everything it
-      // generated; tell it the adviser did not hear the end.
       s.bridge.append(
         "thinking",
         "(The adviser cut you off before you finished that reply; they did not hear the rest. Do not repeat it unless they ask.)",
@@ -1033,8 +1052,8 @@ export class CoupleSession implements LiveSession {
     }
     if (this.stopping) return;
     this.log(`${name} leg exited — ending meeting`);
-    this.emit({ type: "error", message: `the ${name} connection dropped` });
-    this.onDead(this.sessionId);
+    this.emit({ type: "error", message: `the ${name} connection dropped — saving your transcript` });
+    this.onDead(this.sessionId, "leg_died");
   }
 
   emit(message: ServerMessage): void {
@@ -1048,6 +1067,8 @@ export class CoupleSession implements LiveSession {
   }
 
   log(msg: string): void {
-    console.log(`[couple ${this.sessionId.slice(0, 8)}] ${msg}`);
+    console.log(`[meeting ${this.sessionId.slice(0, 8)}] ${msg}`);
   }
 }
+
+export { CoupleSession as AvatarSession };

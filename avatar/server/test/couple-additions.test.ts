@@ -19,14 +19,18 @@ process.env.LIVEAVATAR_API_KEY ??= "test-only";
 
 const { TranscriptRecorder } = await import("../src/transcript");
 const { handsOffTo, isBackchannel, decisionRequest, parseDecision } = await import("../src/couple");
+const { buildBeckhamScenario } = await import("../src/scenario");
+const { NO_KNOWLEDGE } = await import("../src/openwebui");
+
+const beckhamScenario = buildBeckhamScenario("family-beckham", "Tony persona", "Antonella persona", NO_KNOWLEDGE, NO_KNOWLEDGE, "test");
 
 test("decisions: request follows the Decisions API guide (gpt-6-luna, choice + predicate)", () => {
-  const body = decisionRequest(["Tony: I work at UW-Milwaukee."], "And how much is in your 401(k)?", "tony");
+  const body = decisionRequest(beckhamScenario, ["Tony: I work at UW-Milwaukee."], "And how much is in your 401(k)?", "tony");
   assert.equal(body.model, "gpt-6-luna");
   assert.equal(body.input[0]!.role, "developer");
   assert.equal(body.input[1]!.role, "user");
   assert.match(body.input[1]!.content[0]!.text, /Adviser's latest words: "And how much is in your 401\(k\)\?"/);
-  assert.match(body.input[1]!.content[0]!.text, /Last spouse to speak: Tony/);
+  assert.match(body.input[1]!.content[0]!.text, /Last client to speak: Tony/);
   const [speaker, chime] = body.questions;
   assert.equal(speaker!.type, "choice");
   assert.equal(speaker!.name, "speaker");
@@ -43,18 +47,18 @@ test("decisions: answers, probabilities, chime-in threshold, refusals", () => {
         probabilities: [{ value: "tony", probability: 0.07 }, { value: "antonella", probability: 0.93 }] },
       { type: "predicate", name: "chime_in", probability: 0.72 },
     ],
-  });
+  }, ["tony", "antonella"]);
   assert.deepEqual(ok, { speaker: "antonella", chimeIn: true, probabilities: { tony: 0.07, antonella: 0.93 } });
   const quiet = parseDecision({
     answers: [
       { type: "choice", name: "speaker", choice: "tony" },
       { type: "predicate", name: "chime_in", probability: 0.4 },
     ],
-  });
+  }, ["tony", "antonella"]);
   assert.deepEqual(quiet, { speaker: "tony", chimeIn: false, probabilities: {} });
-  assert.equal(parseDecision({ answers: [{ type: "refusal", name: "speaker" }] }), null);
-  assert.equal(parseDecision({ answers: [{ type: "choice", name: "speaker", choice: "rita" }] }), null);
-  assert.equal(parseDecision({}), null);
+  assert.equal(parseDecision({ answers: [{ type: "refusal", name: "speaker" }] }, ["tony", "antonella"]), null);
+  assert.equal(parseDecision({ answers: [{ type: "choice", name: "speaker", choice: "rita" }] }, ["tony", "antonella"]), null);
+  assert.equal(parseDecision({}, ["tony", "antonella"]), null);
 });
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
@@ -85,7 +89,7 @@ test("transcript: turns, who answered, interruptions, floor log, saved file", as
       endedAt: new Date("2026-11-23T10:05:00Z"),
       endReason: "client_stop",
     });
-    assert.ok(file && file.endsWith("_couple_abcdef12.json"));
+    assert.ok(file && file.endsWith("_meeting_abcdef12.json"));
     const saved = JSON.parse(readFileSync(file!, "utf8"));
     assert.equal(saved.end_reason, "client_stop");
     assert.equal(saved.persona_source, "local files");

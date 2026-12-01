@@ -100,6 +100,14 @@ services:
       - WEBUI_URL=https://${PUBLIC_HOSTNAME:?Set PUBLIC_HOSTNAME in .env (SETUP.md section 9)}
       - CORS_ALLOW_ORIGIN=https://${PUBLIC_HOSTNAME};http://localhost:3000;http://127.0.0.1:3000
 
+      # First-visit instructions (surface A1: Open WebUI's built-in Banners). Dismissible; a user
+      # who dismisses it stops seeing it. To change the text and show it to everyone again, edit
+      # the content AND bump "id" (welcome-v2, ...). Like WEBUI_URL, banners are stored in the
+      # database after the first start: on an existing install, edit them in Admin Panel >
+      # Settings > Interface > Banners instead. Keep the JSON on one line inside single quotes,
+      # with no apostrophes or "$" in the text (YAML and Compose would misread them).
+      - 'WEBUI_BANNERS=[{"id":"welcome-v1","type":"info","title":"Welcome to the FIN 602 advising practice","content":"**You are the financial advisor. The AI plays your client family.** Start a new chat, pick a scenario model, and open the meeting as you would with a real client. Ask open questions to learn their goals, worries and circumstances before giving advice, and earn their trust by being competent, caring and honest. The client only knows what is in the course case materials. Your instructor reviews the full transcript, so treat every session as a real meeting.","dismissible":true,"timestamp":1795327200}]'
+
     env_file: .env
     networks: [ai-net]
     ports:
@@ -243,6 +251,39 @@ services:
       retries: 3
       start_period: 20s
 
+  # Avatar service: live voice + video client simulator (frontend + Node orchestrator).
+  # Not published on the host: reached through the reverse proxy at /avatar/ over HTTPS.
+  # Scenarios and knowledge bases are loaded dynamically from Open WebUI model presets.
+  avatar:
+    build: ./avatar
+    container_name: avatar
+    restart: unless-stopped
+    networks: [ai-net]
+    depends_on: [open-webui]
+    env_file:
+      - path: ./.env
+        required: false
+      - path: ./avatar/.env
+        required: false
+    environment:
+      - OPENWEBUI_BASE_URL=http://open-webui:8080
+      - TRANSCRIPTS_DIR=/data/transcripts
+      - REQUIRE_AUTH=true
+      - ENFORCE_MODEL_ACCESS=true
+    volumes:
+      - avatar-transcripts:/data/transcripts
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   # Reverse proxy (A16): the only service published beyond localhost. TLS, path routing, and
   # the grading dashboard's login. Configuration: proxy/Caddyfile; setup: SETUP.md section 9.
   proxy:
@@ -270,6 +311,7 @@ services:
 volumes:
   redis-data:
   grading-dashboard-data:
+  avatar-transcripts:
   prometheus-data:
   grafana-data:
   caddy-data:

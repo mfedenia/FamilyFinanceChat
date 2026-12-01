@@ -1,13 +1,10 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
-// The web app and the orchestrator are one origin from the browser's point of
-// view: in dev this proxy forwards /api and /ws to the server (:8787), in
-// production the server serves web/dist itself.
-//
-// Two pages: index.html is the couple meeting (Tony + Antonella),
-// tutor.html is the original Japanese-tutor demo.
+// Relative base (`./`) so the built frontend works identically whether served
+// at `/` (local dev / direct server) or behind Caddy at `/avatar/`.
 export default defineConfig({
+  base: "./",
   server: {
     port: 5173,
     proxy: {
@@ -19,7 +16,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: fileURLToPath(new URL("index.html", import.meta.url)),
-        tutor: fileURLToPath(new URL("tutor.html", import.meta.url)),
       },
     },
   },

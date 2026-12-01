@@ -1,44 +1,59 @@
 /**
- * The couple meeting page: two avatars (two LiveKit rooms), one mic, one
- * session websocket. The server decides who speaks (the "floor"); this page
- * shows it, plays both avatars, and streams the mic.
+ * Dynamic N-character avatar meeting page (1 to 4 avatars, 1 mic, 1 session
+ * websocket). Renders tiles, speaker names, colors, and routing indicators
+ * directly from the server's `/api/couple/start` response for any Open WebUI
+ * scenario model.
  */
 import type { Speaker, Turn } from "../../shared/messages";
 import { joinAvatarRoom, type AvatarRoom } from "./livekitRoom";
 import { startMicCapture, type MicCapture } from "./micCapture";
 import { openSessionSocket, type SessionSocket } from "./socket";
 
-const WHO: Speaker[] = ["tony", "antonella"];
-const NAMES: Record<Speaker, string> = { tony: "Tony", antonella: "Antonella" };
-
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const titleEl = $<HTMLHeadingElement>("title");
+const subtitleEl = $<HTMLParagraphElement>("subtitle");
+const warningEl = $<HTMLDivElement>("warning");
+const stageEl = $<HTMLDivElement>("stage");
+const hintEl = $<HTMLParagraphElement>("hint");
 const startBtn = $<HTMLButtonElement>("start");
 const stopBtn = $<HTMLButtonElement>("stop");
 const micBtn = $<HTMLButtonElement>("mic");
 const statusEl = $<HTMLSpanElement>("status");
 const transcriptEl = $<HTMLDivElement>("transcript");
-const tiles = Object.fromEntries(
-  WHO.map((w) => [
-    w,
-    {
-      tile: $<HTMLDivElement>(`tile-${w}`),
-      video: $<HTMLVideoElement>(`video-${w}`),
-      audio: $<HTMLAudioElement>(`audio-${w}`),
-    },
-  ]),
-) as Record<Speaker, { tile: HTMLDivElement; video: HTMLVideoElement; audio: HTMLAudioElement }>;
+const decisionEl = $<HTMLDivElement>("decision");
+
+interface AvatarDescriptor {
+  id: Speaker;
+  name: string;
+  full_name?: string;
+  role: string;
+  color?: string;
+  livekit_url: string;
+  livekit_client_token: string;
+}
+
+interface TileRefs {
+  tile: HTMLDivElement;
+  video: HTMLVideoElement;
+  audio: HTMLAudioElement;
+}
+
+interface StartResponse {
+  session_id: string;
+  stop_token: string;
+  ws_path: string;
+  model_id: string;
+  scenario_title: string;
+  characters: AvatarDescriptor[];
+  error?: string;
+}
 
 // ── Open WebUI hand-over ────────────────────────────────────────────────────
-// Open WebUI's "Talk to the avatar" button opens this page as
-// /?family=<id>#owui_token=<the signed-in student's token>. The token is what
-// lets the server save the meeting as the student's own Open WebUI chat when
-// it ends. It travels in the fragment (never sent in requests or logged by
-// servers), is moved to sessionStorage (this tab only, survives a reload) and
-// wiped from the address bar so it is not copied along with the URL.
 const TOKEN_KEY = "ffc.owui_token";
 const CHAT_ID_KEY = "ffc.owui_chat_id";
 const params = new URLSearchParams(location.search);
-const family = params.get("family") ?? "";
+const requestedModel = params.get("model") ?? "";
+const requestedFamily = params.get("family") ?? "";
 {
   const fromQuery = params.get("chat_id");
   if (fromQuery) sessionStorage.setItem(CHAT_ID_KEY, fromQuery);
@@ -51,36 +66,148 @@ const family = params.get("family") ?? "";
 const openWebUIToken = (): string => sessionStorage.getItem(TOKEN_KEY) ?? "";
 const openWebUIChatId = (): string => params.get("chat_id") ?? sessionStorage.getItem(CHAT_ID_KEY) ?? "";
 
+const apiUrl = (rel: string) => new URL(rel.replace(/^\/+/, ""), location.href).href;
+
 type StatusKind = "idle" | "busy" | "live" | "error";
 function setStatus(msg: string, kind: StatusKind = "idle"): void {
   statusEl.textContent = msg;
   statusEl.dataset.kind = kind;
 }
 
+function showWarning(msg: string | null): void {
+  if (!msg) {
+    warningEl.textContent = "";
+    delete warningEl.dataset.visible;
+    return;
+  }
+  warningEl.textContent = msg;
+  warningEl.dataset.visible = "true";
+}
+
+// ── dynamic cast & stage ────────────────────────────────────────────────────
+
+const DEFAULT_COLORS = ["#6ea8ff", "#e7a3d4", "#6ee7b7", "#fbbf24"];
+let activeCharacters: AvatarDescriptor[] = [];
+const characterMap = new Map<Speaker, AvatarDescriptor>();
+const tiles = new Map<Speaker, TileRefs>();
+const meters = new Map<
+  Speaker,
+  { ctx: AudioContext; analyser: AnalyserNode; buf: Uint8Array<ArrayBuffer>; quietSince: number; stream: MediaStream }
+>();
+let raf = 0;
+
+function renderStage(title: string, characters: AvatarDescriptor[]): void {
+  activeCharacters = characters;
+  characterMap.clear();
+  tiles.clear();
+
+  document.title = title;
+  titleEl.textContent = title;
+  const names = characters.map((c) => c.name);
+  subtitleEl.textContent =
+    names.length === 1
+      ? `You are the adviser. ${names[0]} is your AI practice client.`
+      : `You are the adviser. ${names.join(" and ")} are AI practice clients.`;
+
+  if (characters.length > 1) {
+    hintEl.innerHTML =
+      `${escapeHtml(characters[0]!.name)} opens the meeting. Speak naturally; say a name ` +
+      `(<b>"${escapeHtml(characters[1]!.name)}, …"</b>) to address someone directly. Use headphones so the clients don't hear themselves.`;
+  } else if (characters.length === 1) {
+    hintEl.textContent = `${characters[0]!.name} opens the meeting. Speak naturally, and use headphones so the client doesn't hear themselves.`;
+  }
+
+  stageEl.dataset.count = String(characters.length);
+  stageEl.replaceChildren();
+
+  characters.forEach((c, idx) => {
+    const color = c.color || DEFAULT_COLORS[idx % DEFAULT_COLORS.length]!;
+    const entry = { ...c, color };
+    characterMap.set(c.id, entry);
+
+    const tile = document.createElement("div");
+    tile.className = "tile";
+    tile.style.setProperty("--who", color);
+
+    const video = document.createElement("video");
+    video.autoplay = true;
+    video.playsInline = true;
+
+    const audio = document.createElement("audio");
+    audio.autoplay = true;
+
+    const placeholder = document.createElement("div");
+    placeholder.className = "placeholder";
+    placeholder.textContent = c.full_name || c.name;
+
+    const floorBadge = document.createElement("div");
+    floorBadge.className = "floor";
+    floorBadge.textContent = "Answering";
+
+    const label = document.createElement("div");
+    label.className = "label";
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    label.append(dot, document.createTextNode(c.name));
+    if (c.role && c.role.toLowerCase() !== "client") {
+      const small = document.createElement("small");
+      small.textContent = c.role;
+      label.append(small);
+    }
+
+    tile.append(video, audio, placeholder, floorBadge, label);
+    stageEl.append(tile);
+    tiles.set(c.id, { tile, video, audio });
+
+    audio.addEventListener("playing", () => {
+      const stream = audio.srcObject;
+      if (!(stream instanceof MediaStream) || meters.get(c.id)?.stream === stream) return;
+      void meters.get(c.id)?.ctx.close();
+      const ctx = new AudioContext();
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      ctx.createMediaStreamSource(stream).connect(analyser);
+      meters.set(c.id, { ctx, analyser, buf: new Uint8Array(analyser.fftSize), quietSince: 0, stream });
+    });
+    video.addEventListener("playing", () => {
+      tile.dataset.live = "";
+    });
+  });
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
+}
+
 // ── transcript ──────────────────────────────────────────────────────────────
 
 const lines = new Map<string, HTMLSpanElement>();
-let lastSpouseLine: HTMLDivElement | null = null;
-/** Each spouse's latest line, so a cut-off marks the right person. */
-const lastLineOf: Partial<Record<Speaker, HTMLDivElement>> = {};
+let lastClientLine: HTMLDivElement | null = null;
+const lastLineOf = new Map<Speaker, HTMLDivElement>();
 
 function upsertTurn(turn: Turn): void {
   let text = lines.get(turn.id);
   if (!text) {
     const line = document.createElement("div");
-    const who = turn.role === "user" ? "you" : (turn.speaker ?? "tony");
+    const who = turn.role === "user" ? "you" : (turn.speaker ?? activeCharacters[0]?.id ?? "client");
     line.className = `turn ${who}`;
     const label = document.createElement("span");
     label.className = "who";
-    label.textContent = who === "you" ? "You" : NAMES[who as Speaker];
+    if (who === "you") {
+      label.textContent = "You";
+    } else {
+      const ch = characterMap.get(who);
+      label.textContent = ch?.name ?? who;
+      if (ch?.color) label.style.color = ch.color;
+    }
     text = document.createElement("span");
     text.className = "text";
     line.append(label, text);
     transcriptEl.appendChild(line);
     lines.set(turn.id, text);
     if (turn.role === "assistant") {
-      lastSpouseLine = line;
-      if (turn.speaker) lastLineOf[turn.speaker] = line;
+      lastClientLine = line;
+      if (turn.speaker) lastLineOf.set(turn.speaker, line);
     }
   }
   text.textContent = turn.text;
@@ -89,65 +216,43 @@ function upsertTurn(turn: Turn): void {
 
 // ── floor + speaking indicators ─────────────────────────────────────────────
 
-const decisionEl = $<HTMLDivElement>("decision");
-
-/** The server's reason for a floor change, in plain words. */
-function describeWhy(why: string | undefined, speaker: Speaker): string {
+function describeWhy(why: string | undefined): string {
   if (!why) return "";
-  if (why === "named") return "a name was said";
+  if (why === "named") return "addressed by name";
   if (why === "greeting") return "opens the meeting";
   if (why === "chime-in") return "adds a view (chime-in)";
-  if (why === "handoff") return `${NAMES[speaker === "tony" ? "antonella" : "tony"]} asked them directly`;
-  if (why === "backchannel") return "keeps talking (you said a short acknowledgement)";
+  if (why === "handoff") return "invited by another client";
+  if (why === "backchannel") return "keeps talking";
   if (why === "continuing") return "was still talking";
-  if (why.startsWith("decision too slow")) return "answered first (decision too slow)";
+  if (why.startsWith("decision too slow")) return "answered first";
   const m = /^(\S+) in (\d+)ms/.exec(why);
   if (m) {
-    const odds = /\[([^\]]+)\]/.exec(why)?.[1]; // "tony 12% / antonella 88%"
-    return `${m[1]}, ${m[2]} ms${odds ? ` · ${odds}` : ""}${why.includes("chime-in") ? " · the other may chime in" : ""}`;
+    const odds = /\[([^\]]+)\]/.exec(why)?.[1];
+    return `${m[1]}, ${m[2]} ms${odds ? ` · ${odds}` : ""}${why.includes("chime-in") ? " · another may chime in" : ""}`;
   }
   return why;
 }
 
 function showFloor(speaker: Speaker | null, why?: string): void {
-  for (const w of WHO) {
-    if (w === speaker) tiles[w].tile.dataset.floor = "";
-    else delete tiles[w].tile.dataset.floor;
+  for (const [id, ref] of tiles.entries()) {
+    if (id === speaker && activeCharacters.length > 1) ref.tile.dataset.floor = "";
+    else delete ref.tile.dataset.floor;
   }
-  if (!speaker) {
+  if (!speaker || activeCharacters.length <= 1) {
     decisionEl.textContent = "";
     return;
   }
-  const reason = describeWhy(why, speaker);
+  const name = characterMap.get(speaker)?.name ?? speaker;
+  const reason = describeWhy(why);
   const who = document.createElement("b");
-  who.textContent = `→ ${NAMES[speaker]}`;
+  who.textContent = `→ ${name}`;
   decisionEl.replaceChildren(who, reason ? ` · ${reason}` : "");
 }
 
-// A speaking glow per tile, measured off each avatar's LiveKit audio.
-const meters: Partial<Record<Speaker, { ctx: AudioContext; analyser: AnalyserNode; buf: Uint8Array<ArrayBuffer>; quietSince: number; stream: MediaStream }>> = {};
-let raf = 0;
-
-for (const w of WHO) {
-  tiles[w].audio.addEventListener("playing", () => {
-    const stream = tiles[w].audio.srcObject;
-    if (!(stream instanceof MediaStream) || meters[w]?.stream === stream) return;
-    void meters[w]?.ctx.close();
-    const ctx = new AudioContext();
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 512;
-    ctx.createMediaStreamSource(stream).connect(analyser);
-    meters[w] = { ctx, analyser, buf: new Uint8Array(analyser.fftSize), quietSince: 0, stream };
-  });
-  tiles[w].video.addEventListener("playing", () => {
-    tiles[w].tile.dataset.live = "";
-  });
-}
-
 function tick(now: number): void {
-  for (const w of WHO) {
-    const m = meters[w];
-    if (!m) continue;
+  for (const [id, m] of meters.entries()) {
+    const ref = tiles.get(id);
+    if (!ref) continue;
     m.analyser.getByteTimeDomainData(m.buf);
     let sum = 0;
     for (let i = 0; i < m.buf.length; i++) {
@@ -156,10 +261,10 @@ function tick(now: number): void {
     }
     if (Math.sqrt(sum / m.buf.length) > 0.03) {
       m.quietSince = 0;
-      tiles[w].tile.dataset.speaking = "";
+      ref.tile.dataset.speaking = "";
     } else {
       m.quietSince ||= now;
-      if (now - m.quietSince > 500) delete tiles[w].tile.dataset.speaking;
+      if (now - m.quietSince > 500) delete ref.tile.dataset.speaking;
     }
   }
   raf = requestAnimationFrame(tick);
@@ -167,14 +272,8 @@ function tick(now: number): void {
 
 // ── session lifecycle ───────────────────────────────────────────────────────
 
-interface StartResponse {
-  session_id: string;
-  ws_path: string;
-  avatars: Record<Speaker, { name: string; livekit_url: string; livekit_client_token: string }>;
-  error?: string;
-}
-
 let sessionId: string | null = null;
+let stopToken: string | null = null;
 let socket: SessionSocket | null = null;
 let rooms: AvatarRoom[] = [];
 let mic: MicCapture | null = null;
@@ -187,16 +286,18 @@ async function start(): Promise<void> {
   const superseded = () => generation !== myGeneration;
   startBtn.disabled = true;
   stopBtn.disabled = false;
-  setStatus("starting both avatars…", "busy");
+  showWarning(null);
+  setStatus("loading scenario & starting avatar(s)…", "busy");
   raf ||= requestAnimationFrame(tick);
 
   let started: StartResponse;
   try {
-    const response = await fetch("/api/couple/start", {
+    const response = await fetch(apiUrl("api/couple/start"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        family,
+        model: requestedModel || undefined,
+        family: requestedFamily || undefined,
         chat_id: openWebUIChatId() || undefined,
         openwebui_token: openWebUIToken(),
       }),
@@ -210,31 +311,37 @@ async function start(): Promise<void> {
     return;
   }
   if (superseded()) {
-    void endOnServer(started.session_id);
+    void endOnServer(started.session_id, started.stop_token);
     return;
   }
   sessionId = started.session_id;
+  stopToken = started.stop_token;
 
-  setStatus("connecting to Tony and Antonella…", "busy");
+  renderStage(started.scenario_title || "Client Meeting", started.characters);
+  const castNames = started.characters.map((c) => c.name).join(" and ");
+  setStatus(`connecting to ${castNames}…`, "busy");
+
   try {
     rooms = await Promise.all(
-      WHO.map((w) =>
-        joinAvatarRoom(started.avatars[w].livekit_url, started.avatars[w].livekit_client_token, {
-          video: tiles[w].video,
-          audio: tiles[w].audio,
-        }),
-      ),
+      started.characters.map((c) => {
+        const ref = tiles.get(c.id)!;
+        return joinAvatarRoom(c.livekit_url, c.livekit_client_token, {
+          video: ref.video,
+          audio: ref.audio,
+        });
+      }),
     );
   } catch (err) {
-    await stop(err instanceof Error ? err.message : "could not reach the avatars", "error");
+    await stop(err instanceof Error ? err.message : "could not reach the avatar(s)", "error");
     return;
   }
   if (superseded()) return;
 
+  const leadName = started.characters[0]?.name ?? "The client";
   socket = openSessionSocket(started.ws_path, {
     onReady: () => {
       if (superseded()) return;
-      setStatus("live — Tony will say hello, then just talk", "live");
+      setStatus(`live — ${leadName} will say hello, then just talk`, "live");
       void startMicCapture((b64) => socket?.sendMicAudio(b64))
         .then((capture) => {
           if (superseded()) {
@@ -252,9 +359,9 @@ async function start(): Promise<void> {
         });
     },
     onTurn: upsertTurn,
-    onUi: () => {},
     onFloor: showFloor,
-    onInterrupted: (speaker) => (speaker ? lastLineOf[speaker] : lastSpouseLine)?.classList.add("interrupted"),
+    onWarning: (message) => showWarning(message),
+    onInterrupted: (speaker) => (speaker ? lastLineOf.get(speaker) : lastClientLine)?.classList.add("interrupted"),
     onError: (message) => setStatus(message, "error"),
     onClose: () => {
       if (!stopping) void stop("the meeting ended");
@@ -279,14 +386,13 @@ async function stop(
   setMuted(false);
 
   const id = sessionId;
+  const tok = stopToken;
   sessionId = null;
+  stopToken = null;
   const ended = generation;
   let chatId: string | null = null;
   if (id) {
-    // Stop on the server BEFORE closing the websocket so the server handles
-    // client_stop (rather than racing with frontend_disconnect) and returns
-    // the saved openwebui_chat_id once export finishes.
-    chatId = await endOnServer(id);
+    chatId = await endOnServer(id, tok);
   }
 
   socket?.close();
@@ -296,12 +402,14 @@ async function stop(
 
   cancelAnimationFrame(raf);
   raf = 0;
-  for (const w of WHO) {
-    void meters[w]?.ctx.close();
-    delete meters[w];
-    tiles[w].video.srcObject = null;
-    delete tiles[w].tile.dataset.live;
-    delete tiles[w].tile.dataset.speaking;
+  for (const [sp, m] of meters.entries()) {
+    void m.ctx.close();
+    meters.delete(sp);
+  }
+  for (const ref of tiles.values()) {
+    ref.video.srcObject = null;
+    delete ref.tile.dataset.live;
+    delete ref.tile.dataset.speaking;
   }
   showFloor(null);
 
@@ -327,7 +435,7 @@ async function stop(
   if (generation === ended) {
     setStatus(
       chatId
-        ? "meeting ended — saved to your Open WebUI chat; you can close this tab"
+        ? "meeting ended — saved to your Open WebUI chat; you can close this window"
         : (reason ?? "meeting ended"),
       kind,
     );
@@ -343,19 +451,17 @@ function setMuted(muted: boolean): void {
   micBtn.textContent = muted ? "Unmute mic" : "Mute mic";
 }
 
-/** Ends the meeting; resolves to the Open WebUI chat it was saved as, if any. */
-async function endOnServer(id: string): Promise<string | null> {
+async function endOnServer(id: string, tok: string | null): Promise<string | null> {
   try {
-    const response = await fetch("/api/session/stop", {
+    const response = await fetch(apiUrl("api/session/stop"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ session_id: id }),
+      body: JSON.stringify({ session_id: id, stop_token: tok }),
     });
     if (response.status !== 200) return null;
     const body = (await response.json()) as { openwebui_chat_id?: string | null };
     return body.openwebui_chat_id ?? null;
   } catch {
-    // The server's idle watchdog reaps it anyway.
     return null;
   }
 }
@@ -363,14 +469,14 @@ async function endOnServer(id: string): Promise<string | null> {
 window.addEventListener("pagehide", () => {
   if (!sessionId) return;
   navigator.sendBeacon?.(
-    "/api/session/stop",
-    new Blob([JSON.stringify({ session_id: sessionId })], { type: "application/json" }),
+    apiUrl("api/session/stop"),
+    new Blob([JSON.stringify({ session_id: sessionId, stop_token: stopToken })], { type: "application/json" }),
   );
 });
 
 startBtn.addEventListener("click", () => {
   transcriptEl.textContent = "";
-  for (const w of WHO) delete lastLineOf[w];
+  lastLineOf.clear();
   lines.clear();
   void start();
 });

@@ -133,7 +133,7 @@ async function installFunction(id, name, description) {
   }
   const v = await api("POST", `/api/v1/functions/id/${id}/valves/update`, {
     AVATAR_APP_URL,
-    MODEL_PREFIX: "family-",
+    MODEL_PREFIX: "",
   });
   if (!v.ok) fail(`setting function ${id}'s valves failed (${v.status}): ${JSON.stringify(v.data)}`);
   console.log(`✓ function "${id}" ${existing.ok ? "updated" : "installed"}, enabled, AVATAR_APP_URL=${AVATAR_APP_URL}`);

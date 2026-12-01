@@ -17,6 +17,7 @@ description: Shows the "Talk to them face to face" banner once per chat and open
 import asyncio
 import html
 import json
+import re
 from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel, Field
@@ -25,10 +26,11 @@ OPEN_MSG = "ffc:open-avatar"
 ACK_MSG = "ffc:open-avatar:ack"
 CLOSE_MSG = "ffc:avatar-close"
 ENDED_MSG = "ffc:avatar-ended"
-AUTO_OPEN_TRIGGERS = (
-    "talk to tony & antonella face to face",
-    "start face-to-face avatar meeting",
-    "[open avatar meeting]",
+AUTO_OPEN_PATTERNS = (
+    re.compile(r"^talk to .+ face to face$", re.I),
+    re.compile(r"^start face-to-face avatar meeting$", re.I),
+    re.compile(r"^talk to the avatar$", re.I),
+    re.compile(r"^\[open avatar meeting\]$", re.I),
 )
 
 
@@ -158,25 +160,27 @@ class Filter:
     class Valves(BaseModel):
         AVATAR_APP_URL: str = Field(
             default="http://localhost:5173",
-            description="Where the avatar app is served, as the student's browser sees it.",
+            description="Where the avatar app is served, as the student's browser sees it (e.g. https://your-host/avatar).",
         )
         MODEL_PREFIX: str = Field(
-            default="family-",
-            description="Family model ids are this prefix plus the avatar app's family id.",
+            default="",
+            description="Optional prefix filter (leave empty so any model with this Filter enabled works).",
         )
 
     def __init__(self):
         self.valves = self.Valves()
 
-    def _family(self, body: dict, model: dict):
+    def _model_id(self, body: dict, model: dict):
         model_id = (body or {}).get("model") or (model or {}).get("id") or ""
+        if not model_id:
+            return None
         prefix = self.valves.MODEL_PREFIX
         if prefix and not model_id.startswith(prefix):
             return None
-        return model_id[len(prefix):]
+        return model_id
 
-    def _avatar_url(self, family: str, chat_id: str = "") -> str:
-        qs = f"family={quote(family)}" + (f"&chat_id={quote(str(chat_id))}" if chat_id else "")
+    def _avatar_url(self, model_id: str, chat_id: str = "") -> str:
+        qs = f"model={quote(model_id)}" + (f"&chat_id={quote(str(chat_id))}" if chat_id else "")
         return f"{self.valves.AVATAR_APP_URL.rstrip('/')}/?{qs}"
 
     async def _install_listener(self, event_call, open_url: str | None = None) -> None:
@@ -206,20 +210,20 @@ class Filter:
         content = last.get("content")
         if not isinstance(content, str):
             return False
-        text = content.strip().lower()
-        return any(text == trig or text.startswith(trig) for trig in AUTO_OPEN_TRIGGERS)
+        text = content.strip()
+        return any(p.match(text) for p in AUTO_OPEN_PATTERNS)
 
     async def inlet(self, body: dict, __event_call__=None, __model__=None, __chat_id__=None) -> dict:
-        family = self._family(body, __model__)
-        if family is not None:
+        model_id = self._model_id(body, __model__)
+        if model_id is not None:
             chat_id = __chat_id__ or (body or {}).get("chat_id") or ""
-            open_url = self._avatar_url(family, str(chat_id)) if self._is_auto_open_trigger(body) else None
+            open_url = self._avatar_url(model_id, str(chat_id)) if self._is_auto_open_trigger(body) else None
             await self._install_listener(__event_call__, open_url=open_url)
         return body
 
     async def outlet(self, body: dict, __event_emitter__=None, __event_call__=None, __model__=None, __chat_id__=None) -> dict:
-        family = self._family(body, __model__)
-        if family is None or __event_emitter__ is None:
+        model_id = self._model_id(body, __model__)
+        if model_id is None or __event_emitter__ is None:
             return body
         await self._install_listener(__event_call__)
 
@@ -231,9 +235,9 @@ class Filter:
             return body
 
         meta = ((__model__ or {}).get("info") or {}).get("meta") or {}
-        people = meta.get("avatar_members") or (__model__ or {}).get("name") or "the family"
+        people = meta.get("avatar_members") or (__model__ or {}).get("name") or "your client"
         chat_id = __chat_id__ or (body or {}).get("chat_id") or ""
-        url = self._avatar_url(family, str(chat_id))
+        url = self._avatar_url(model_id, str(chat_id))
 
         await __event_emitter__(
             {"type": "embeds", "data": {"embeds": [banner_html(url, people)], "replace": True}}

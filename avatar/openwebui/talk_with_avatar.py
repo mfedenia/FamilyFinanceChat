@@ -24,11 +24,11 @@ class Action:
     class Valves(BaseModel):
         AVATAR_APP_URL: str = Field(
             default="http://localhost:5173",
-            description="Where the avatar app is served, as the student's browser sees it.",
+            description="Where the avatar app is served, as the student's browser sees it (e.g. https://your-host/avatar).",
         )
         MODEL_PREFIX: str = Field(
-            default="family-",
-            description="Family model ids are this prefix plus the avatar app's family id.",
+            default="",
+            description="Optional prefix filter (leave empty so any model with this Action enabled works).",
         )
 
     def __init__(self):
@@ -44,11 +44,9 @@ class Action:
         __event_call__=None,
     ):
         model_id = (body or {}).get("model") or (__model__ or {}).get("id") or ""
-        prefix = self.valves.MODEL_PREFIX
-        family = model_id[len(prefix):] if prefix and model_id.startswith(prefix) else model_id
-        name = (__model__ or {}).get("name") or family or "the family"
+        name = (__model__ or {}).get("name") or model_id or "your client"
         chat_id = __chat_id__ or (body or {}).get("chat_id") or ""
-        qs = f"family={quote(family)}" + (f"&chat_id={quote(str(chat_id))}" if chat_id else "")
+        qs = f"model={quote(model_id)}" + (f"&chat_id={quote(str(chat_id))}" if chat_id else "")
         url = f"{self.valves.AVATAR_APP_URL.rstrip('/')}/?{qs}"
 
         if __event_call__ is None:

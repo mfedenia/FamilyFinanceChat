@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#0b0d12" />
-    <title>Beckham Meeting</title>
+    <title>Client Meeting</title>
     <style>
       :root {
         color-scheme: dark;
@@ -14,9 +14,8 @@
         --ink: #e8ecf4;
         --muted: #8b98ad;
         --accent: #6ea8ff;
-        --tony: #6ea8ff;
-        --antonella: #e7a3d4;
         --live: #3ecf8e;
+        --warn: #f59e0b;
         --error: #ff6b6b;
       }
       * { box-sizing: border-box; }
@@ -31,7 +30,20 @@
       h1 { font-size: 21px; margin: 0; }
       .sub { color: var(--muted); font-size: 14px; margin: 0; }
 
+      .warning-banner {
+        display: none;
+        margin-bottom: 12px;
+        padding: 10px 14px;
+        border-radius: 10px;
+        background: rgba(245, 158, 11, 0.14);
+        border: 1px solid rgba(245, 158, 11, 0.5);
+        color: #fde68a;
+        font-size: 14px;
+      }
+      .warning-banner[data-visible="true"] { display: block; }
+
       .stage { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+      .stage[data-count="1"] { grid-template-columns: minmax(0, 760px); justify-content: center; }
       @media (max-width: 760px) { .stage { grid-template-columns: 1fr; } }
 
       .tile {
@@ -42,6 +54,7 @@
         overflow: hidden;
         border: 2px solid var(--line);
         transition: border-color .2s, box-shadow .2s;
+        --who: var(--accent);
       }
       .tile video { width: 100%; height: 100%; object-fit: cover; display: block; }
       .tile .placeholder {
@@ -62,8 +75,6 @@
       }
       .tile[data-floor] .floor { display: block; }
       .tile[data-speaking] { border-color: var(--who); box-shadow: 0 0 0 4px color-mix(in srgb, var(--who) 25%, transparent); }
-      .tile.tony { --who: var(--tony); }
-      .tile.antonella { --who: var(--antonella); }
 
       .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 14px; }
       button {
@@ -87,9 +98,7 @@
       }
       .transcript:empty::before { content: "The conversation transcript appears here."; color: var(--muted); font-size: 14px; }
       .turn { display: flex; gap: 10px; padding: 3px 0; }
-      .turn .who { flex: 0 0 82px; font-weight: 600; color: var(--muted); }
-      .turn.tony .who { color: var(--tony); }
-      .turn.antonella .who { color: var(--antonella); }
+      .turn .who { flex: 0 0 96px; font-weight: 600; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .turn.interrupted .text::after { content: " —"; color: var(--muted); }
       .hint { color: var(--muted); font-size: 13px; margin-top: 12px; }
       .hint b { color: var(--ink); font-weight: 600; }
@@ -98,24 +107,15 @@
   <body>
     <main>
       <header>
-        <h1>The Beckhams · first meeting</h1>
-        <p class="sub">You are the adviser. Tony and Antonella are AI practice clients.</p>
+        <h1 id="title">Client Meeting</h1>
+        <p class="sub" id="subtitle">You are the financial adviser. Connecting to your simulated client…</p>
       </header>
 
-      <div class="stage">
-        <div class="tile tony" id="tile-tony">
-          <video id="video-tony" autoplay playsinline></video>
-          <audio id="audio-tony" autoplay></audio>
-          <div class="placeholder">Tony Beckham, 54</div>
-          <div class="floor">Answering</div>
-          <div class="label"><span class="dot"></span>Tony <small>husband</small></div>
-        </div>
-        <div class="tile antonella" id="tile-antonella">
-          <video id="video-antonella" autoplay playsinline></video>
-          <audio id="audio-antonella" autoplay></audio>
-          <div class="placeholder">Antonella Beckham, 52</div>
-          <div class="floor">Answering</div>
-          <div class="label"><span class="dot"></span>Antonella <small>wife</small></div>
+      <div id="warning" class="warning-banner" role="alert"></div>
+
+      <div class="stage" id="stage" data-count="1">
+        <div class="tile" id="placeholder-tile">
+          <div class="placeholder">Preparing avatar session…</div>
         </div>
       </div>
 
@@ -125,14 +125,12 @@
         <button id="stop" class="danger" disabled>End meeting</button>
         <span id="status">Ready when you are.</span>
       </div>
-      <!-- Who answers and why (from the server's floor decisions), for checking the routing. -->
       <div id="decision" class="decision" aria-live="polite"></div>
 
       <div id="transcript" class="transcript"></div>
 
-      <p class="hint">
-        Tony opens the meeting. Speak naturally; a decision model picks who answers each time.
-        Say a name (<b>"Antonella, …"</b>) to choose who answers. Use headphones so the clients don't hear themselves.
+      <p class="hint" id="hint">
+        Speak naturally when the meeting goes live. Use headphones so the client doesn't hear themselves.
       </p>
     </main>
     <script type="module" src="/src/couple.ts"></script>
