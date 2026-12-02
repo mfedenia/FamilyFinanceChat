@@ -64,8 +64,12 @@ const BARGE_IN_WORDS = 3;
 const BACKCHANNEL_WINDOW_MS = 1_500;
 const MAX_HANDOFFS = 2;
 const VOICED_RMS = 0.01;
-const COMPOSE_TIMEOUT_MS = 6_000;
 const CHIME_IN_THRESHOLD = 0.6;
+/**
+ * GPT-Live's `session.commentary.append` caps payloads at 500 tokens server-side.
+ * Keep formatted retrieval snippets safely under ~300 tokens (~1,200 chars).
+ */
+const MAX_COMMENTARY_CHARS = 1_200;
 
 function isVoiced(audioB64: string): boolean {
   const buf = Buffer.from(audioB64, "base64");
@@ -152,55 +156,36 @@ function responsesInstructions(p: CharacterProfile): string {
   );
 }
 
-async function composeAnswer(
-  p: CharacterProfile,
-  history: string[],
-  question: string,
-  chunks: Chunk[],
-): Promise<string> {
-  const passages = chunks.length
-    ? chunks.map((c, i) => `[${i + 1}] (${c.source})\n${c.text.slice(0, 1_500)}`).join("\n\n")
-    : "(no additional passages retrieved)";
-  const preloaded = p.knowledge.text
-    ? `\n\nPrimary client records (always available to ${p.name}):\n${p.knowledge.text}`
-    : "";
-  const response = await fetch(config.gptlive.responsesUrl, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${config.gptlive.apiKey}`, "Content-Type": "application/json" },
-    signal: AbortSignal.timeout(COMPOSE_TIMEOUT_MS),
-    body: JSON.stringify({
-      model: config.gptlive.responsesModel,
-      instructions:
-        responsesInstructions(p) +
-        preloaded +
-        `\n\nUse BOTH the primary client records above AND the additional retrieved passages with the question to answer accurately with exact numbers when present. ` +
-        `Only if neither the primary records nor the retrieved passages contain the fact, ${p.name} says plainly that they don't know ` +
-        `or would have to check at home. Never mention passages, records, files or searching.`,
-      input: [
-        {
-          role: "user",
-          content:
-            `Recent conversation:\n${history.join("\n") || "(just started)"}\n\n` +
-            `Additional retrieved passages from ${p.name}'s case files:\n${passages}\n\n` +
-            `The adviser just asked: "${question || "(could not hear the question)"}"\n` +
-            `Reply with only what ${p.name} says aloud: 1–2 brief conversational sentences (under 35 words).`,
-        },
-      ],
-      max_output_tokens: 120,
-      reasoning: { effort: "low" },
-    }),
-  });
-  if (!response.ok) throw new Error(`answer model HTTP ${response.status}: ${(await response.text()).slice(0, 200)}`);
-  const body = (await response.json()) as {
-    output?: { type?: string; content?: { type?: string; text?: string }[] }[];
-  };
-  const text = body.output
-    ?.filter((o) => o.type === "message")
-    .flatMap((o) => o.content ?? [])
-    .find((c) => c.type === "output_text")
-    ?.text?.trim();
-  if (!text) throw new Error("answer model returned no text");
-  return text.slice(0, 450);
+/**
+ * Format top retrieved Open WebUI / local-KB snippets directly into a compact
+ * commentary string (<500 tokens) so GPT-Live speaks the answer natively
+ * without an extra text-model round trip.
+ */
+function formatRetrievedCommentary(p: CharacterProfile, chunks: Chunk[]): string {
+  if (chunks.length === 0) {
+    return (
+      `No extra details were found beyond what you already know. ` +
+      `Answer from your own records above, or say plainly that ${p.name} would need to check at home.`
+    );
+  }
+  const header =
+    `Facts from your case records (answer the adviser naturally in your own words; never mention records or files):\n`;
+  const maxPerChunk = 360;
+  const parts: string[] = [];
+  let used = header.length;
+  for (const c of chunks.slice(0, 3)) {
+    const clean = c.text.replace(/\s+/g, " ").trim().slice(0, maxPerChunk);
+    if (!clean) continue;
+    const line = `- ${clean}`;
+    if (used + line.length + 1 > MAX_COMMENTARY_CHARS) {
+      const room = MAX_COMMENTARY_CHARS - used - 1;
+      if (room > 60) parts.push(line.slice(0, room));
+      break;
+    }
+    parts.push(line);
+    used += line.length + 1;
+  }
+  return (header + parts.join("\n")).slice(0, MAX_COMMENTARY_CHARS);
 }
 
 /**
@@ -853,7 +838,6 @@ export class CoupleSession implements LiveSession {
     let chunks: Chunk[] = [];
     try {
       chunks = await this.search(p.knowledge, question);
-      const answer = await composeAnswer(p, this.history.slice(-HISTORY_LINES), question, chunks);
       if (round !== this.round || this.stopping) {
         participant.bridge.append(
           "thinking",
@@ -863,7 +847,8 @@ export class CoupleSession implements LiveSession {
         record("stale", chunks);
         return;
       }
-      participant.bridge.append("commentary", answer, delegationId);
+      const commentary = formatRetrievedCommentary(p, chunks);
+      participant.bridge.append("commentary", commentary, delegationId);
       record("answered", chunks);
     } catch (err) {
       this.log(`${p.name}: delegated turn failed: ${err instanceof Error ? err.message : err}`);

@@ -207,12 +207,13 @@ test("step 2: a delegated turn is answered from Open WebUI's hits, as commentary
     meeting.onSpouseTurn(tony, { id: "1", role: "user", text: "What life insurance do you have, Tony?", done: true } as any);
     await meeting.onDelegation(tony, "item_deleg_1");
 
-    assert.deepEqual(appended, [["commentary", "Uh, I think it's a term policy, two-fifty, through work.", "item_deleg_1"]]);
-    // The answer model saw the retrieved passage and the question.
-    const prompt = answers.requests[0].input[0].content as string;
-    assert.match(prompt, /Term life: \$250,000 on Tony through UWM\./);
-    assert.match(prompt, /The adviser just asked: "What life insurance do you have, Tony\?"/);
-    assert.match(answers.requests[0].instructions, /You are Tony\./);
+    // Retrieved chunks go straight to GPT-Live as compact commentary (no extra LLM round trip).
+    assert.equal(appended.length, 1);
+    assert.equal(appended[0]![0], "commentary");
+    assert.equal(appended[0]![2], "item_deleg_1");
+    assert.match(appended[0]![1], /Term life: \$250,000 on Tony through UWM\./);
+    assert.ok(appended[0]![1].length <= 1_200, "commentary must stay safely under GPT-Live's 500-token cap");
+    assert.equal(answers.requests.length, 0, "no extra Responses API call should be made on delegated RAG turns");
 
     // A delegation from the spouse who does NOT hold the floor is released silently.
     const ant = meeting.spouses.antonella!;
