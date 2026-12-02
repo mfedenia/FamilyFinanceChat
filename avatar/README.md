@@ -193,7 +193,7 @@ OPENWEBUI_BASE_URL=http://localhost:3000
 OPENWEBUI_API_KEY=            # an admin's key (API keys must be enabled), or instead:
 OPENWEBUI_EMAIL=              # an admin login; on a brand-new Open WebUI
 OPENWEBUI_PASSWORD=           #   this account is created as the admin
-OPENWEBUI_BASE_MODEL=gpt-5.4-mini   # what the text chat runs on
+OPENWEBUI_BASE_MODEL=gpt-6-luna   # what the text chat runs on
 AVATAR_APP_URL=http://localhost:5173 # this app, as students' browsers reach it
 ```
 

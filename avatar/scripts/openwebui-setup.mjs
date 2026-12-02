@@ -18,7 +18,7 @@
  *   OPENWEBUI_API_KEY     an admin's API key (needs API keys enabled), or:
  *   OPENWEBUI_EMAIL       admin login; on a brand-new Open WebUI with no users,
  *   OPENWEBUI_PASSWORD    this account is created and becomes the admin
- *   OPENWEBUI_BASE_MODEL  model the preset chats with, default gpt-5.4-mini
+ *   OPENWEBUI_BASE_MODEL  model the preset chats with, default gpt-6-luna
  *   AVATAR_APP_URL        where students' browsers reach this app,
  *                         default http://localhost:5173
  *
@@ -42,7 +42,7 @@ for (const file of [join(ROOT, ".env"), join(ROOT, "..", ".env")]) {
 
 const env = (k, d = "") => (process.env[k] ?? "").trim() || d;
 const BASE = env("OPENWEBUI_BASE_URL", "http://localhost:3000").replace(/\/+$/, "");
-const BASE_MODEL = env("OPENWEBUI_BASE_MODEL", "gpt-5.4-mini");
+const BASE_MODEL = env("OPENWEBUI_BASE_MODEL", "gpt-6-luna");
 const AVATAR_APP_URL = env("AVATAR_APP_URL", "http://localhost:5173");
 const ACTION_ID = "talk_with_avatar";
 const BANNER_FILTER_ID = "avatar_banner";
