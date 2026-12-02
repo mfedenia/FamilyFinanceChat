@@ -507,9 +507,9 @@ use, sub-processors, region. For an education platform that can outweigh a laten
 **Acceptance.** A recommendation the team can act on: pick one, **or recommend stopping**. Both
 are acceptable outcomes. "We didn't measure" is not.
 
-#### B10 · `avatar-app` container skeleton — **P4 + P3**, 8h
+#### B10 · `avatar` container — **P4 + P3**, 8h
 **Steps.** A new service in its own container on `ai-net`, behind the reverse proxy at
-`/practice`, sharing the platform's authentication. Session creation, persona selection, hard
+`/avatar/`, sharing the platform's authentication. The service builds from [`avatar/`](../avatar/). Session creation, persona selection, hard
 server-side session caps.
 **Acceptance.** Deployed alongside the stack; the compatibility guards (A4) pass; a session can
 be created and destroyed.
@@ -529,13 +529,10 @@ prompt once at session start. Compare latency and answer quality.
 
 #### B13 · Transcript write-back — **P2**, 8h · **build this FIRST in the prototype phase**
 **Why.** An avatar session that never reaches the grading dashboard is a demo, not a feature.
-**Open question to answer, not assume:** does a chat created via `POST /api/chat/completions`
-appear in Open WebUI's chat history — and therefore in `extract_chats.py` — or does it need to
-be written back explicitly? **Test this in week one of the prototype phase.**
-**Steps.** Preferred design: the avatar app creates a chat and appends each turn through the
-public API, so there is one system of record and grading needs no changes. Fallback: the avatar
-app keeps its own transcript store and `extract_chats.py` merges a second source by student and
-timestamp.
+**Implementation.** The avatar app writes the transcript to the student's Open WebUI
+chat at meeting teardown and saves a local JSON transcript. The writeback uses the
+student's Open WebUI session token. Confirm whether B13 requires incremental saves
+to survive a process crash before teardown.
 **Acceptance.** A spoken session appears in the grading dashboard, attributed to the right
 student, scored normally.
 

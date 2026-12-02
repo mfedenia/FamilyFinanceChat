@@ -84,9 +84,9 @@ Consequences, all favourable:
    │  mic + camera │      │   Nginx / Caddy  (TLS, auth, path routing)  │
    │  <video> pane │◄────►│      /            → open-webui  :8080       │
    └───────┬───────┘      │      /grading     → grading dashboard       │
-           │ WebRTC       │      /practice    → avatar-app   :7000  ◄── NEW
+           │ WebRTC       │      /avatar/     → avatar       :8787         │
            │              │                                             │
-           │              │   avatar-app (Node or Python)               │
+           │              │   avatar (Node.js)                          │
            │              │     · session + persona management          │
            │              │     · turn taking, barge-in, VAD            │
            │              │     · transcript assembly + write-back      │
@@ -414,8 +414,9 @@ move quickly. Re-verify before making a commitment, and record the date you chec
 
 ## 16. Implementation: the GPT-Live avatar bridge (AV0–AV7)
 
-**Status:** in progress on branch `feat/avatar-bridge` · code in [`avatar_app/`](../avatar_app/)
-· started 2026-11-22.
+**Current implementation:** [`avatar/`](../avatar/) serves the student app at `/avatar/`.
+The original bridge prototype started on 2026-11-22. AV0–AV2 and AV5a below record
+that prototype. See the [avatar README](../avatar/README.md) for current setup.
 **Numbering:** **AV** tasks are separate from the B1–B18 research tasks in
 [`PROJECT_PLAN.md`](PROJECT_PLAN.md) §7 and from the M1–M11 meetings in §8.
 
@@ -435,9 +436,9 @@ move quickly. Re-verify before making a commitment, and record the date you chec
   frameworks were for.
 - **Stack: TypeScript/Node**, kept from upstream even though the rest of the repo is
   Python. A rewrite would cost about a week and gain nothing.
-- **Scope of this track is the bridge (the backend).** The student-facing page, the consent
-  screen (B2/B11), the entry button inside Open WebUI (§14 Q5) and grading changes are
-  separate work. `avatar_app/web/` is a developer test harness only.
+- **Current app:** [`avatar/web/`](../avatar/web/) is the student interface. The Open WebUI
+  launch button opens it on the same origin. Consent (B2) and grading validation remain
+  separate work.
 
 ```
 Student browser ──mic audio──▶ BRIDGE ──▶ GPT-Live (listens, thinks, talks back)
@@ -448,7 +449,7 @@ BRIDGE ◀──▶ Open WebUI REST API (who is this student? which family? save
 ```
 
 **Compatibility statement (for every AV pull request):**
-- Surfaces used: **A8** sidecar container, **A9** Caddy route at `/practice/`, **A7** public
+- Surfaces used: **A8** sidecar container, **A9** Caddy route at `/avatar/`, **A7** public
   REST API. Open WebUI is not modified.
 - On the next upstream release, only the Open WebUI API calls can break. They live in one
   module (`openwebui.ts`, AV3) and are exercised by AV7's tests, so the upgrade runbook
@@ -470,10 +471,10 @@ work: every test session costs money.
 | AV1 | Remove the tutor logic | AV0 | ½–1 day | **Done** (a human-spoken conversation is still to be run) |
 | AV5a | Guardrails that need no identity | AV1 | ~6 h | **Done** (Prometheus scrape job comes with AV6) |
 | AV2 | Persona loader | AV1 | 1 day | **Done** (Open WebUI source tested against a stand-in, not the real stack) |
-| AV3 | Login check + WebSocket ticket | AV1 | 1 day | Not started |
+| AV3 | Login check + WebSocket ticket | AV1 | 1 day | Implemented, pending deployed verification |
 | AV5b | Per-student daily minutes | AV3 | ~2 h | Not started |
-| AV4 | Transcript write-back to Open WebUI | AV3 | 1–1½ days | Not started |
-| AV6 | Container, compose service, Caddy route | AV3, AV5a | 1 day | Not started |
+| AV4 | Transcript write-back to Open WebUI | AV3 | 1–1½ days | End-of-meeting save implemented, pending grading verification |
+| AV6 | Container, compose service, Caddy route | AV3, AV5a | 1 day | Configured at `/avatar/` |
 | AV7 | Tests and CI | all | 1 day | Not started |
 
 Total: about 7–8 working days. After AV1, AV2, AV3 and AV5a are independent and can be
@@ -487,7 +488,7 @@ timestamps. B2 (consent) must still be signed off **before any real student sess
 
 #### AV0 · Import the demo, pinned — ½ day · **Done**
 **Why.** Every later change should be a reviewable diff against upstream, not a mystery.
-**Steps.** Copy the demo verbatim into `avatar_app/` at commit
+**Steps.** The prototype imported the demo verbatim at upstream commit
 `daa8cc92ab34c75c0bbed201c94fb98360da2179`, keep its MIT `LICENSE`, install with the
 pinned pnpm (`corepack pnpm install --frozen-lockfile`), typecheck.
 **Acceptance.** Installs and typechecks unmodified ✅ (commit `4ad6924`). Live sessions
@@ -536,7 +537,7 @@ the extra starts fail with the generic message.
   Errors arriving during teardown are logged but not shown, so they cannot overwrite
   "time limit reached".
 - **Metrics:** `metrics.ts`, served on a **separate port** (`AVATAR_METRICS_PORT`, default
-  9464). Caddy routes `/practice/*` to the main port, so metrics cannot be exposed by
+  9464). Caddy routes `/avatar/*` to the main port, so metrics cannot be exposed by
   accident.
   - Metrics reported: `avatar_sessions_active`, `avatar_sessions_started_total`,
     `avatar_session_start_failures_total{reason}`, `avatar_sessions_ended_total{reason}`,
@@ -551,7 +552,7 @@ the extra starts fail with the generic message.
   - the session ended at exactly 30 s, with `time_limit` counted and 30 billed seconds
     recorded.
 - **Moved to AV6:** the Prometheus scrape job (the container does not exist yet).
-**Measured lessons, now in `avatar_app/AGENTS.md`.**
+**Measured lessons from the original bridge.**
 1. A wrap-up worded *"at the next natural pause"* was accepted but **never spoken** while
    the advisor was quiet. GPT-Live speaks unprompted only when told to speak now, as the
    upstream team found with the greeting.
@@ -573,7 +574,7 @@ is the §5 "RAG trap" answer: no per-turn retrieval in the speech loop.
   `openwebui.ts`.
 **What was built** (`personas.ts`, `openwebui.ts`):
 - A `PersonaSource` interface with two implementations, chosen by `AVATAR_PERSONA_SOURCE`:
-  - **file** (default): `avatar_app/personas/<id>.md`, with front matter (`name`, `voice`,
+  - **file** (default): Markdown files under the prototype’s `personas/` directory, with front matter (`name`, `voice`,
     `greeting`) and the persona as the body. Lookups go by directory listing, never by
     path, so a crafted id cannot read other files. `_TEMPLATE.md` explains the format.
   - **openwebui:** every active model tagged **`avatar`** (`AVATAR_PERSONA_TAG`) with a
@@ -609,21 +610,16 @@ retrieval).
   - check in a spoken session that the client knows its own facts.
 
 #### AV3 · Login check + WebSocket ticket — 1 day
-**Why.** Without it, anyone who can reach `/practice/` can spend our credits. Saving the
+**Why.** Without it, anyone who can reach `/avatar/` can spend our credits. Saving the
 transcript also needs to know who the student is.
-**Steps.**
-- `/api/session/start` requires the student's Open WebUI token and validates it with
-  `GET /api/v1/auths/` (the token belongs to Open WebUI; we do not mint our own logins).
-- Issue a short-lived HMAC-signed ticket (`AVATAR_TICKET_SECRET`) that binds the student ID
-  to the session ID. The WebSocket upgrade rejects a missing, expired or mismatched ticket.
-- Keep the student's token in memory only, for the session's lifetime, for AV4.
-- All Open WebUI calls go in `openwebui.ts`.
-**Acceptance.** Logged-out requests, forged tickets and another student's ticket are all
-rejected. The session carries the student ID.
-**Verify first.**
-- Does the Open WebUI login reach `/practice/` on the same hostname as a cookie, or only in
-  localStorage? If localStorage only, the page must pass it explicitly.
-- Can the token expire inside a 15-minute session?
+**Implementation.**
+- The Open WebUI launch button passes the student's browser session token. With
+  `REQUIRE_AUTH=true`, `/api/session/start` requires a verified identity from
+  `GET /api/v1/auths/`. `ENFORCE_MODEL_ACCESS=true` checks scenario visibility for that student.
+- The server issues a random, expiring, single-use WebSocket ticket bound to the
+  meeting created for that student. The stop endpoint checks a separate meeting token.
+- The student's Open WebUI token stays in server memory for the meeting and is used
+  for writeback. Verify the launch and student session lifetime on the deployed host.
 
 #### AV5b · Per-student daily minutes — ~2 h
 **Steps.** Count each student's minutes per day (`AVATAR_DAILY_MIN_PER_STUDENT`) in
@@ -643,16 +639,14 @@ redeploy. Refuse a start over quota with a clear message.
   *user → assistant*: an assistant message with no open question is **skipped**, and a
   second consecutive assistant message is **dropped**. Open WebUI's own UI renders the
   `chat.history` tree.
-**Steps.**
-- Build the chat document from AV1's projected turns, with **both** `messages` (flat list
-  with `timestamp`) and `history` (`messages` map with `parentId` and `currentId`). Title it
-  `[Avatar] <family>`.
-- **Merge back-to-back same-speaker turns** before saving, and mark cut-off assistant turns
-  `[interrupted]`.
-- Create the chat after the first full exchange, then save again on each finished turn and
-  at stop, so a crash loses at most one turn. Retry on failure, and log loudly if the student
-  is not allowed to create chats.
-- Keep per-turn timestamps for B14 (hesitation, interruptions, talk-time ratio).
+**Implementation.**
+- At meeting teardown, the avatar service uses the student's token to append to the
+  launch chat or create a new chat. The chat includes both the history tree and the
+  flat message list for grading.
+- Consecutive turns of the same role are grouped, with character names and interruption
+  markers in assistant messages. Local JSON keeps per-turn timestamps for B14.
+- Open WebUI writeback runs at teardown. A process crash before teardown can lose
+  the in-memory turns. Confirm whether B13 needs incremental saves before rollout.
 **Acceptance.**
 - After a session, the chat appears in the student's Open WebUI sidebar.
 - The chat appears in a grading-dashboard extraction with the right number of
@@ -661,32 +655,21 @@ redeploy. Refuse a start over quota with a clear message.
   detected (the detector relies on "?" and keywords).
 
 #### AV6 · Container, compose service, Caddy route — 1 day
-**Steps.**
-- **Dockerfile:** multi-stage, Node 20, `pnpm build` for the web harness, non-root user.
-- **Compose:** an `avatar-app` service on `ai-net` behind a compose **profile** (`avatar`),
-  so it is off unless asked for. The image tag is pinned (the CI pin guard rejects
-  `:latest`).
-- **Caddy:** add `handle_path /practice/*`, and serve the harness and API under that base
-  path. Do **not** route the metrics port.
-- **Prometheus:** add a scrape job for `avatar-app:9464`. The service is off unless the
-  profile is on, so make sure the existing target-down alerting (A20) doesn't fire when the
-  avatar isn't deployed.
-- **SETUP.md:** document the new environment variables (all in the stack's `.env`, never in
-  the repo).
-**Acceptance.**
-- `docker compose --profile avatar up` serves `https://<host>/practice/`.
-- The existing CI compatibility guards still pass.
-- A stack without the profile behaves exactly as before.
+**Implementation.**
+- The Compose service `avatar` builds [`avatar/Dockerfile`](../avatar/Dockerfile)
+  and persists local transcripts in the `avatar-transcripts` volume.
+- Caddy strips the `/avatar/` prefix and forwards the UI, API and WebSocket to
+  `avatar:8787`. Verify the launch flow on the deployment host.
 
 #### AV7 · Tests and CI — 1 day
 **Steps.**
-- **Unit tests:** turn stitching, same-speaker merging, Q/A pairing, ticket signing and
+- **Unit tests:** turn stitching, same-speaker merging, Q/A pairing, ticket binding and
   expiry, each limit.
 - **Fake upstream servers:** a fake GPT-Live and a fake LiveAvatar, so the whole flow runs in
   CI without paying.
 - **Contract test:** a test against the real Open WebUI test stack for the AV4 chat
   document.
-- **CI job:** a typecheck-and-test job for `avatar_app/`.
+- **CI job:** a typecheck-and-test job for `avatar/`.
 **Acceptance.** CI is green with no real API keys. Bumping the Open WebUI test stack to a
 new tag re-runs the contract test.
 
@@ -700,7 +683,7 @@ new tag re-runs the contract test.
 | `AVATAR_METRICS_PORT` (9464) | AV5a | Internal Prometheus port, never routed by Caddy |
 | `AVATAR_PERSONA_SOURCE`, `AVATAR_PERSONA_DIR`, `AVATAR_PERSONA_TAG` | AV2 | Where personas come from |
 | `OPENWEBUI_BASE_URL` (`http://open-webui:8080`), `OPENWEBUI_API_KEY` (admin) | AV2 | Reading persona models. Same names as the grading service |
-| `AVATAR_TICKET_SECRET` | AV3 | WebSocket ticket signing |
+| `REQUIRE_AUTH`, `ENFORCE_MODEL_ACCESS`, `WS_TICKET_TTL_SECONDS` | AV3 | Student login, scenario access and ticket expiry |
 | `AVATAR_DAILY_MIN_PER_STUDENT`, `REDIS_URL` | AV5b | Per-student quota in Valkey |
 
 ### 16.5 Open items that could change the plan
@@ -711,7 +694,7 @@ new tag re-runs the contract test.
    policy accepts under A7. All of them are confined to `openwebui.ts`.
    - `models/all` needs an **admin** key held by the bridge. Ask the instructor whether
      that is acceptable, or whether personas should stay in files.
-2. **Does the Open WebUI login reach `/practice/`, and is it stable for 15 minutes?** (AV3)
+2. **Does the Open WebUI launch at `/avatar/` remain authenticated for a full meeting?** (AV3)
 3. **Does the grader recognise spoken questions?** (AV4)
 4. **Latency through the extra hop on the VM.** The audio path is browser → VM → OpenAI and
    VM → LiveAvatar. Measure it against the §5 budget once AV6 is deployed.

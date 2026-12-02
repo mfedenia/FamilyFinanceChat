@@ -41,10 +41,11 @@
 		reverse_proxy grafana:3000
 	}
 
-	# --- Avatar practice interface --------------------------------
-	redir /practice /practice/ 308
-
-	handle_path /practice/* {
+	# --- Avatar app ---------------------------------------------------------------------
+	# Served behind /avatar/ over HTTPS so the Open WebUI modal shares the same origin.
+	# Prefix is stripped here; the frontend uses relative URLs for assets, /api, and /ws.
+	redir /avatar /avatar/ 308
+	handle_path /avatar/* {
 		reverse_proxy avatar:8787
 	}
 

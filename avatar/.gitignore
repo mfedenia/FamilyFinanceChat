@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+
+# Couple-meeting transcripts contain what students said (server/src/transcript.ts)
+transcripts/
