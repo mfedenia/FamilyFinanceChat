@@ -87,7 +87,7 @@ function meetingRules(p: CharacterProfile, all: CharacterProfile[]): string {
   if (all.length <= 1) {
     return (
       `\n\nYou are ${p.fullName} in a live spoken meeting with a financial adviser (a student practising client advising). ` +
-      "Keep replies natural, spoken, and concise (one to three sentences). Never use lists or markdown. " +
+      "Keep every reply brief, natural, and conversational — usually 1 to 2 short sentences (under 35 words). Never give long monologues, lists, or markdown; let the adviser ask follow-up questions. " +
       "Never give financial advice or coach the student. Do not produce backchannel interjections while the adviser is speaking."
     );
   }
@@ -97,6 +97,7 @@ function meetingRules(p: CharacterProfile, all: CharacterProfile[]): string {
   return `
 
 You are in this meeting together with ${otherList}, who is sitting next to you and has their own voice. Rules for a multi-person spoken conversation:
+- Keep every reply brief and conversational — usually 1 to 2 short sentences (under 35 words). Never volunteer everything at once or give long monologues; let the adviser ask follow-up questions.
 - Answer when the adviser speaks to you, says your name, or asks about your own job, accounts, health, role, or feelings.
 - If the question is clearly meant for ${otherNames}, or is about their job or accounts, stay quiet and keep listening.
 - If a question is for everyone, answer briefly for yourself only.
@@ -143,9 +144,10 @@ function responsesInstructions(p: CharacterProfile): string {
   return (
     `You are the background reasoning for ${p.fullName}, a simulated financial-advising client ` +
     `in a live spoken role-play (the person speaking is a student adviser). When the live voice ` +
-    `hands you a turn, reply ONLY with what ${p.name} would say aloud: one to three short, natural ` +
-    `spoken sentences, in character, no lists or formatting. Never give financial advice, never ` +
-    `coach the student, never invent facts beyond the persona below.\n\n` +
+    `hands you a turn, reply ONLY with what ${p.name} would say aloud: 1 to 2 brief, natural ` +
+    `spoken sentences (under 35 words total), directly answering only what was asked — no lists, ` +
+    `no formatting, no dumping extra facts the adviser didn't ask for. Never give financial advice, ` +
+    `never coach the student, never invent facts beyond the persona and records below.\n\n` +
     p.persona
   );
 }
@@ -181,10 +183,10 @@ async function composeAnswer(
             `Recent conversation:\n${history.join("\n") || "(just started)"}\n\n` +
             `Additional retrieved passages from ${p.name}'s case files:\n${passages}\n\n` +
             `The adviser just asked: "${question || "(could not hear the question)"}"\n` +
-            `Reply with only what ${p.name} says aloud (1–3 short natural sentences).`,
+            `Reply with only what ${p.name} says aloud: 1–2 brief conversational sentences (under 35 words).`,
         },
       ],
-      max_output_tokens: 400,
+      max_output_tokens: 120,
       reasoning: { effort: "low" },
     }),
   });
@@ -198,7 +200,7 @@ async function composeAnswer(
     .find((c) => c.type === "output_text")
     ?.text?.trim();
   if (!text) throw new Error("answer model returned no text");
-  return text.slice(0, 1_500);
+  return text.slice(0, 450);
 }
 
 /**
