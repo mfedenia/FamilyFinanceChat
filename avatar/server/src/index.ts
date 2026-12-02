@@ -32,6 +32,7 @@ import {
 } from "./liveavatar";
 import {
   fetchChatHistory,
+  syncAvatarSuggestionPrompts,
   userCanAccessModel,
   whoAmI,
   type OpenWebUIUser,
@@ -426,6 +427,15 @@ if (isMain) {
     const missing = missingConfig();
     if (missing.length > 0) {
       console.warn(`[server] ⚠ missing env vars: ${missing.join(", ")} — sessions will not start`);
+    }
+    if (config.security.syncSuggestionPromptsMs > 0 && config.openwebui.baseUrl && config.openwebui.apiKey) {
+      const runSync = () => {
+        void syncAvatarSuggestionPrompts().catch((err: unknown) => {
+          console.warn(`[openwebui] suggestion-prompt sync failed: ${err instanceof Error ? err.message : err}`);
+        });
+      };
+      runSync();
+      setInterval(runSync, config.security.syncSuggestionPromptsMs).unref();
     }
   });
 

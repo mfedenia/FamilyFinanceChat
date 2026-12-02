@@ -133,6 +133,11 @@ export const config = {
     wsTicketTtlMs: envInt("WS_TICKET_TTL_SECONDS", 60, 10) * 1_000,
     /** How long auto-extracted scenario cast plans are cached in memory (default 10 min). */
     scenarioCacheTtlMs: envInt("SCENARIO_CACHE_MINUTES", 10, 1) * 60_000,
+    /**
+     * How often to ensure every avatar-enabled Open WebUI model has a one-click
+     * "Talk face to face" suggestion prompt (0 = disabled, default 60s).
+     */
+    syncSuggestionPromptsMs: envInt("SYNC_SUGGESTION_PROMPTS_SECONDS", 60, 0) * 1_000,
   },
 
   /**

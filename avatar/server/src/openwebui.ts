@@ -554,3 +554,96 @@ export async function appendToChat(
   }
   return chatId;
 }
+
+// ── 5. Automatic suggestion-prompt sync for avatar-enabled models ───────────
+
+const AVATAR_FUNCTION_IDS = new Set(["avatar_banner", "talk_with_avatar"]);
+const AVATAR_PROMPT_RE = /^(start face-to-face avatar meeting|talk to .+ face to face|talk to the avatar|\[open avatar meeting\])$/i;
+
+function hasAvatarFunction(meta: Record<string, any> | undefined): boolean {
+  if (!meta) return false;
+  const filters = Array.isArray(meta.filterIds) ? meta.filterIds : [];
+  const actions = Array.isArray(meta.actionIds) ? meta.actionIds : [];
+  return [...filters, ...actions].some((id) => typeof id === "string" && AVATAR_FUNCTION_IDS.has(id));
+}
+
+function hasAvatarSuggestionPrompt(meta: Record<string, any> | undefined): boolean {
+  const prompts = Array.isArray(meta?.suggestion_prompts) ? meta.suggestion_prompts : [];
+  return prompts.some(
+    (p: any) => p && typeof p.content === "string" && AVATAR_PROMPT_RE.test(p.content.trim()),
+  );
+}
+
+/**
+ * Ensure every Open WebUI model with `avatar_banner` or `talk_with_avatar`
+ * enabled has a one-click "Talk face to face" suggestion prompt on its blank
+ * New Chat screen. Idempotent and preserves all existing model fields.
+ * Returns the IDs of models that were updated.
+ */
+export async function syncAvatarSuggestionPrompts(): Promise<string[]> {
+  if (!config.openwebui.baseUrl || !config.openwebui.apiKey) return [];
+  const listRes = await owui("/api/v1/models/list", { timeoutMs: PRESET_TIMEOUT_MS });
+  if (!listRes.ok) return [];
+  const rawList: unknown[] = Array.isArray(listRes.data?.items)
+    ? listRes.data.items
+    : Array.isArray(listRes.data)
+      ? listRes.data
+      : [];
+
+  const updated: string[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue;
+    const summary = item as Record<string, any>;
+    const id = typeof summary.id === "string" ? summary.id : "";
+    if (!id) continue;
+    if (!hasAvatarFunction(summary.meta) || hasAvatarSuggestionPrompt(summary.meta)) continue;
+
+    // Fetch the full model record so params/access_grants/meta are preserved verbatim.
+    const fullRes = await owui(`/api/v1/models/model?id=${encodeURIComponent(id)}`, { timeoutMs: PRESET_TIMEOUT_MS });
+    if (!fullRes.ok || !fullRes.data?.id) continue;
+    const full = fullRes.data as Record<string, any>;
+    const meta = full.meta && typeof full.meta === "object" ? { ...full.meta } : {};
+    if (!hasAvatarFunction(meta) || hasAvatarSuggestionPrompt(meta)) continue;
+
+    const people =
+      (typeof meta.avatar_members === "string" && meta.avatar_members.trim()) ||
+      (typeof full.name === "string" && full.name.trim()) ||
+      id;
+    const existingPrompts = Array.isArray(meta.suggestion_prompts) ? meta.suggestion_prompts : [];
+    meta.suggestion_prompts = [
+      {
+        title: [
+          `🎥 Talk to ${people} face to face`,
+          "Opens the video meeting right away — speak out loud, then press End or × to save here",
+        ],
+        content: "Start face-to-face avatar meeting",
+      },
+      ...existingPrompts,
+    ];
+
+    const form = {
+      id: full.id,
+      base_model_id: full.base_model_id,
+      name: full.name,
+      meta,
+      params: full.params ?? {},
+      access_grants: full.access_grants ?? [],
+      is_active: full.is_active ?? true,
+    };
+    const saveRes = await owui("/api/v1/models/model/update", {
+      method: "POST",
+      body: form,
+      timeoutMs: PRESET_TIMEOUT_MS,
+    });
+    if (saveRes.ok) {
+      updated.push(id);
+      console.log(`[openwebui] added avatar suggestion prompt to model "${id}"`);
+    }
+  }
+
+  if (updated.length > 0) {
+    // Refresh Open WebUI's in-memory model list cache.
+    await owui("/api/models", { timeoutMs: PRESET_TIMEOUT_MS }).catch(() => {});
+  }
+  return updated;
+}

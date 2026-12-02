@@ -406,3 +406,91 @@ test("exam security: auth (401), model access (403), single-use WS ticket, stop_
     owui.server.close();
   }
 });
+
+test("syncAvatarSuggestionPrompts: adds one-click starter prompt to avatar-enabled models idempotently", async () => {
+  const { syncAvatarSuggestionPrompts } = await import("../src/openwebui");
+  const models: Record<string, any> = {
+    "exam-2026": {
+      id: "exam-2026",
+      base_model_id: "gpt-5.4-mini",
+      name: "Exam 2026",
+      params: { system: "You are a client." },
+      access_grants: [{ principal_type: "user", principal_id: "*", permission: "read" }],
+      is_active: true,
+      meta: {
+        filterIds: ["avatar_banner"],
+        actionIds: ["talk_with_avatar"],
+        knowledge: [{ id: "kb-1", type: "collection" }],
+        suggestion_prompts: [{ title: ["Ask a question"], content: "Hello!" }],
+      },
+    },
+    "already-has": {
+      id: "already-has",
+      base_model_id: "gpt-5.4-mini",
+      name: "The Beckhams",
+      params: { system: "Beckhams." },
+      access_grants: [],
+      is_active: true,
+      meta: {
+        filterIds: ["avatar_banner"],
+        suggestion_prompts: [{ title: ["Talk"], content: "Talk to Tony & Antonella face to face" }],
+      },
+    },
+    "plain-text": {
+      id: "plain-text",
+      base_model_id: "gpt-5.4-mini",
+      name: "Plain Model",
+      params: { system: "Text only." },
+      access_grants: [],
+      is_active: true,
+      meta: {},
+    },
+  };
+  let updates = 0;
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url!, "http://x");
+    const b = req.method === "POST" ? await readBody(req) : null;
+    const send = (status: number, data: unknown) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end(JSON.stringify(data));
+    };
+    if (url.pathname === "/api/v1/models/list") return send(200, { items: Object.values(models) });
+    if (url.pathname === "/api/v1/models/model") {
+      const m = models[url.searchParams.get("id") ?? ""];
+      return m ? send(200, m) : send(404, {});
+    }
+    if (url.pathname === "/api/v1/models/model/update") {
+      updates += 1;
+      models[b.id] = b;
+      return send(200, b);
+    }
+    if (url.pathname === "/api/models") return send(200, { data: Object.values(models) });
+    return send(404, {});
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    Object.assign(config.openwebui, {
+      baseUrl: `http://127.0.0.1:${(server.address() as any).port}`,
+      apiKey: "admin-key",
+    });
+    const first = await syncAvatarSuggestionPrompts();
+    assert.deepEqual(first, ["exam-2026"]);
+    assert.equal(updates, 1);
+    const updated = models["exam-2026"];
+    assert.equal(updated.meta.suggestion_prompts.length, 2);
+    assert.equal(updated.meta.suggestion_prompts[0].content, "Start face-to-face avatar meeting");
+    assert.match(updated.meta.suggestion_prompts[0].title[0], /Talk to Exam 2026 face to face/);
+    assert.equal(updated.meta.suggestion_prompts[1].content, "Hello!");
+    assert.equal(updated.params.system, "You are a client.");
+    assert.deepEqual(updated.meta.knowledge, [{ id: "kb-1", type: "collection" }]);
+    assert.equal(models["plain-text"].meta.suggestion_prompts, undefined);
+
+    // Second run is a no-op (idempotent).
+    const second = await syncAvatarSuggestionPrompts();
+    assert.deepEqual(second, []);
+    assert.equal(updates, 1);
+  } finally {
+    server.close();
+  }
+});
