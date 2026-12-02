@@ -66,7 +66,7 @@ export const config = {
     apiKey: env("OPENAI_API_KEY"),
     model: env("GPT_LIVE_MODEL", "gpt-live-1.1"),
     voice: env("GPT_LIVE_VOICE", "marin"),
-    responsesModel: env("GPT_LIVE_RESPONSES_MODEL", "gpt-5.4-nano"),
+    responsesModel: env("GPT_LIVE_RESPONSES_MODEL", "gpt-6-luna"),
     /** Overridable only so tests can point at a local stand-in. */
     responsesUrl: env("RESPONSES_URL", "https://api.openai.com/v1/responses"),
     debug: envBool("GPT_LIVE_DEBUG", false),
