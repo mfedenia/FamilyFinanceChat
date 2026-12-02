@@ -357,10 +357,10 @@ export async function queryKnowledge(collections: string[], query: string, timeo
   const chunks = parseChunks(r.data);
   if (chunks.length > 0) return chunks;
 
-  // Fallback: pure vector search when hybrid/reranker filters out all hits.
+  // Fallback: pure vector search with r=0 when hybrid/reranker filters out all hits.
   const vec = await owui("/api/v1/retrieval/query/collection", {
     method: "POST",
-    body: { collection_names: collections, query, k, hybrid: false },
+    body: { collection_names: collections, query, k, r: 0, hybrid: false },
     timeoutMs,
   });
   if (!vec.ok) return [];
