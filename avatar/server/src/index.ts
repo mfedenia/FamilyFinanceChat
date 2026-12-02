@@ -136,10 +136,15 @@ export function createAppServer(deps: StartDeps = {}): Server {
 
     // 1. Authenticate student against Open WebUI.
     let student: { token: string; user: OpenWebUIUser | null } | null = null;
-    const token =
-      (typeof body.openwebui_token === "string" && body.openwebui_token.trim()) || config.openwebui.studentToken;
+    const { requireAuth, enforceModelAccess } = config.security;
+    const submittedToken = typeof body.openwebui_token === "string" ? body.openwebui_token.trim() : "";
+    const token = requireAuth ? submittedToken : submittedToken || config.openwebui.studentToken;
 
-    if (config.security.requireAuth && config.openwebui.baseUrl && !token) {
+    if (requireAuth && !config.openwebui.baseUrl) {
+      json(res, 500, { error: "Open WebUI is required for student authentication." });
+      return;
+    }
+    if (requireAuth && !token) {
       json(res, 401, {
         error: "Sign-in required — please launch the avatar meeting from inside Open WebUI.",
       });
@@ -158,7 +163,11 @@ export function createAppServer(deps: StartDeps = {}): Server {
 
       // 2. Verify the student is permitted to access this model in Open WebUI
       // (prevents bypassing exam visibility/group restrictions via ?model=...).
-      if (config.security.enforceModelAccess) {
+      if (requireAuth && !student.user?.id) {
+        json(res, 401, { error: "Sign-in required — please launch the avatar meeting from inside Open WebUI." });
+        return;
+      }
+      if (enforceModelAccess) {
         try {
           const allowed = await userCanAccessModel(token, modelId);
           if (!allowed) {

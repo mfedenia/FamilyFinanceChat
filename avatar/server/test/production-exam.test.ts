@@ -29,7 +29,7 @@ const { config } = await import("../src/config");
 const { loadScenario, clearScenarioCache } = await import("../src/scenario");
 const { CoupleSession, namedSpeaker } = await import("../src/couple");
 const { createAppServer } = await import("../src/index");
-const { stopAll, activeSessionCount } = await import("../src/registry");
+const { stopAll, activeSessionCount, mintWsTicket, consumeWsTicket } = await import("../src/registry");
 
 const readBody = async (req: IncomingMessage) => {
   let s = "";
@@ -51,6 +51,7 @@ async function startFakeOpenWebUI(opts: { failFirstChatSave?: boolean } = {}) {
     const p = url.pathname;
 
     if (p === "/api/v1/auths/") {
+      if (auth === "Bearer api-key") return send(403, { detail: "Browser session required" });
       if (auth === "Bearer student-1") return send(200, { id: "u-1", name: "Alice", email: "alice@wisc.edu", role: "user" });
       if (auth === "Bearer student-2") return send(200, { id: "u-2", name: "Bob", email: "bob@wisc.edu", role: "user" });
       return send(401, { detail: "Not authenticated" });
@@ -58,7 +59,7 @@ async function startFakeOpenWebUI(opts: { failFirstChatSave?: boolean } = {}) {
 
     if (p === "/api/models") {
       // Students can see exam-solo and exam-trio, but NOT hidden-final-exam.
-      if (auth === "Bearer student-1" || auth === "Bearer student-2") {
+      if (auth === "Bearer student-1" || auth === "Bearer student-2" || auth === "Bearer api-key") {
         return send(200, { data: [{ id: "exam-solo" }, { id: "exam-trio" }, { id: "exam-auto" }] });
       }
       return send(401, { detail: "Unauthorized" });
@@ -311,13 +312,14 @@ test("exam security: auth (401), model access (403), single-use WS ticket, stop_
   const base = `http://127.0.0.1:${port}`;
 
   const prevSecurity = { ...config.security };
+  const prevOpenWebUI = { ...config.openwebui };
   try {
     Object.assign(config.openwebui, {
       baseUrl: owui.url,
       apiKey: "admin-key",
       tonyModel: "",
       antonellaModel: "",
-      studentToken: "",
+      studentToken: "student-1",
     });
     Object.assign(config.security, {
       requireAuth: true,
@@ -332,6 +334,13 @@ test("exam security: auth (401), model access (403), single-use WS ticket, stop_
       body: JSON.stringify({ model: "exam-solo" }),
     });
     assert.equal(r401.status, 401);
+    const apiKeyStart = await fetch(`${base}/api/couple/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: "exam-solo", openwebui_token: "api-key" }),
+    });
+    assert.equal(apiKeyStart.status, 401);
+    assert.equal(upstreamCounter, 0);
 
     // 2. Authenticated student requesting hidden exam model → 403
     const r403 = await fetch(`${base}/api/couple/start`, {
@@ -353,6 +362,18 @@ test("exam security: auth (401), model access (403), single-use WS ticket, stop_
     assert.equal(started.characters.length, 1);
     assert.ok(started.stop_token);
     assert.match(started.ws_path, /^\/ws\/.+\?ticket=/);
+
+    const sessionId = started.session_id;
+    assert.equal(consumeWsTicket(sessionId, "invalid-ticket"), false);
+    assert.equal(consumeWsTicket("another-session", mintWsTicket(sessionId)), false);
+    const singleUseTicket = mintWsTicket(sessionId);
+    assert.equal(consumeWsTicket(sessionId, singleUseTicket), true);
+    assert.equal(consumeWsTicket(sessionId, singleUseTicket), false);
+    const ticketTtl = config.security.wsTicketTtlMs;
+    config.security.wsTicketTtlMs = 0;
+    const expiredTicket = mintWsTicket(sessionId);
+    config.security.wsTicketTtlMs = ticketTtl;
+    assert.equal(consumeWsTicket(sessionId, expiredTicket), false);
 
     // 4. Healthz reports 1 live session
     const hz = (await (await fetch(`${base}/healthz`)).json()) as any;
@@ -406,6 +427,7 @@ test("exam security: auth (401), model access (403), single-use WS ticket, stop_
     assert.equal(activeSessionCount(), 0);
   } finally {
     Object.assign(config.security, prevSecurity);
+    Object.assign(config.openwebui, prevOpenWebUI);
     await stopAll();
     app.close();
     owui.server.close();
