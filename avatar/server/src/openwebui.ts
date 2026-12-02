@@ -419,11 +419,23 @@ export async function fetchChatHistory(
         : null;
 
     const lines: string[] = [];
+    let skipNextAssistant = false;
     for (const m of rawMessages) {
       if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
       const text = typeof m.content === "string" ? m.content.trim() : "";
       if (!text) continue;
-      if (m.role === "user" && IGNORED_HISTORY_PATTERNS.some((re) => re.test(text))) continue;
+      if (m.role === "user" && IGNORED_HISTORY_PATTERNS.some((re) => re.test(text))) {
+        // Also skip the text model's automatic reply to a button-click trigger
+        // (e.g. "Start face-to-face avatar meeting") so the avatar doesn't
+        // hallucinate prior conversation that never happened.
+        skipNextAssistant = true;
+        continue;
+      }
+      if (m.role === "assistant" && skipNextAssistant) {
+        skipNextAssistant = false;
+        continue;
+      }
+      skipNextAssistant = false;
       if (m.role === "user") {
         lines.push(`Adviser: ${text}`);
       } else if (namePrefixRe?.test(text)) {

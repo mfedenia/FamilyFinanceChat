@@ -44,6 +44,13 @@ const DECISION_MIN_WORDS = 3;
 const DECISION_WAIT_MS = 1_200;
 const CONTINUING_MS = 800;
 const DECISION_TIMEOUT_MS = 4_000;
+/**
+ * If the floor winner hasn't produced any voiced audio this long after the
+ * adviser finished speaking, nudge it once so the meeting never freezes in
+ * awkward silence (common when a text-oriented prompt makes GPT-Live overly
+ * hesitant to speak).
+ */
+const SILENCE_NUDGE_MS = 1_600;
 
 // Barge-in.
 const YIELD_GRACE_MS = 600;
@@ -465,6 +472,11 @@ export class CoupleSession implements LiveSession {
   private readonly spokeThisRound = new Set<Speaker>();
   private readonly suppressedThisRound = new Set<Speaker>();
 
+  // ── silence-recovery nudge ──
+  private nudgeTimer: NodeJS.Timeout | null = null;
+  private adviserDoneThisRound = false;
+  private nudgedRound = -1;
+
   // ── barge-in ──
   private interruptWatch: NodeJS.Timeout | null = null;
   private lastInterruptAt: number | null = null;
@@ -550,7 +562,14 @@ export class CoupleSession implements LiveSession {
   async stop(reason = "stopped"): Promise<void> {
     if (this.stopping) return;
     this.stopping = true;
-    for (const t of [this.holdTimer, this.decideTimer, this.interruptWatch, this.warningTimer, this.maxDurationTimer]) {
+    for (const t of [
+      this.holdTimer,
+      this.decideTimer,
+      this.nudgeTimer,
+      this.interruptWatch,
+      this.warningTimer,
+      this.maxDurationTimer,
+    ]) {
       if (t) clearTimeout(t);
     }
     await Promise.all(Object.values(this.participants).map((p) => p.bridge.close()));
@@ -670,6 +689,7 @@ export class CoupleSession implements LiveSession {
     if (!this.isMulti) {
       participant.forward(audioB64, voiced);
       if (voiced) {
+        this.clearNudge();
         this.lastSpeaker = who;
         this.spokeThisRound.add(who);
       }
@@ -679,6 +699,7 @@ export class CoupleSession implements LiveSession {
     if (this.floor === who) {
       participant.forward(audioB64, voiced);
       if (voiced) {
+        this.clearNudge();
         this.lastSpeaker = who;
         this.spokeThisRound.add(who);
       }
@@ -770,6 +791,8 @@ export class CoupleSession implements LiveSession {
     if (participant.who !== this.ear) return;
     this.round += 1;
     this.handoffs = 0;
+    this.adviserDoneThisRound = false;
+    this.clearNudge();
     if (this.decideTimer) clearTimeout(this.decideTimer);
     this.decideTimer = null;
     this.latestAdviserText = "";
@@ -866,7 +889,11 @@ export class CoupleSession implements LiveSession {
     this.transcript.record(id, "adviser", turn.text, turn.done);
 
     if (!this.isMulti) {
-      if (turn.done && turn.text.trim()) this.pushHistory(`Adviser: ${turn.text.trim()}`);
+      if (turn.done && turn.text.trim()) {
+        this.pushHistory(`Adviser: ${turn.text.trim()}`);
+        this.adviserDoneThisRound = true;
+        this.scheduleNudge();
+      }
       return;
     }
 
@@ -885,16 +912,23 @@ export class CoupleSession implements LiveSession {
       if (this.floor !== this.lastSpeaker) this.setFloor(this.lastSpeaker, "backchannel");
       return;
     }
-    if (turn.done && turn.text.trim()) this.pushHistory(`Adviser: ${turn.text.trim()}`);
+    if (turn.done && turn.text.trim()) {
+      this.pushHistory(`Adviser: ${turn.text.trim()}`);
+      this.adviserDoneThisRound = true;
+    }
 
     const named = namedSpeaker(turn.text, this.scenario.characters);
     if (named) {
       const current = this.floor;
       const answering = current !== null && current !== named && this.spokeThisRound.has(current);
       if (!answering && (current !== named || this.floorSource !== "named")) this.setFloor(named, "named");
+      if (turn.done) this.scheduleNudge();
       return;
     }
-    if (this.floorSource === "named") return;
+    if (this.floorSource === "named") {
+      if (turn.done) this.scheduleNudge();
+      return;
+    }
     this.latestAdviserText = turn.text.trim();
     const round = this.round;
     if (turn.done) {
@@ -979,8 +1013,11 @@ export class CoupleSession implements LiveSession {
     const winnerHeld = this.held[who] ?? [];
     for (const chunk of winnerHeld) winner.forward(chunk);
     if (winnerHeld.length) {
+      this.clearNudge();
       this.lastSpeaker = who;
       this.spokeThisRound.add(who);
+    } else if (this.adviserDoneThisRound) {
+      this.scheduleNudge();
     }
     for (const otherId of this.speakerIds) {
       if (otherId === who) continue;
@@ -1010,6 +1047,37 @@ export class CoupleSession implements LiveSession {
       "thinking",
       `(${holderName} is answering the adviser this time, not you. Your own reply was not heard by anyone, so do not continue or repeat it. Listen to ${holderName}.)`,
     );
+  }
+
+  private clearNudge(): void {
+    if (this.nudgeTimer) {
+      clearTimeout(this.nudgeTimer);
+      this.nudgeTimer = null;
+    }
+  }
+
+  /**
+   * If the floor holder stays silent after the adviser finishes speaking,
+   * nudge them once so the meeting never stalls.
+   */
+  private scheduleNudge(): void {
+    this.clearNudge();
+    const round = this.round;
+    const who = this.floor;
+    if (!who || this.stopping || this.nudgedRound === round || this.spokeThisRound.has(who)) return;
+    this.nudgeTimer = setTimeout(() => {
+      this.nudgeTimer = null;
+      if (this.stopping || round !== this.round || this.floor !== who || this.spokeThisRound.has(who)) return;
+      this.nudgedRound = round;
+      const p = this.participants[who]!;
+      const said = this.adviserNow.slice(0, 300);
+      this.log(`silence recovery — nudging ${p.profile.name} to respond`);
+      p.bridge.append(
+        "instructions",
+        `It is your turn to answer the adviser right now. The adviser just said: "${said || "(spoke to you)"}". Reply aloud now in 1 to 3 short, natural spoken sentences in character.`,
+      );
+    }, SILENCE_NUDGE_MS);
+    this.nudgeTimer.unref();
   }
 
   // ── barge-in ──────────────────────────────────────────────────────────────
