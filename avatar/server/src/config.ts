@@ -158,7 +158,7 @@ export const config = {
     tonyModel: env("COUPLE_OPENWEBUI_MODEL_TONY"),
     antonellaModel: env("COUPLE_OPENWEBUI_MODEL_ANTONELLA"),
     knowledgeMaxChars: envInt("OPENWEBUI_KNOWLEDGE_MAX_CHARS", 32_000, 1_000),
-    retrievalTimeoutMs: envInt("OPENWEBUI_RETRIEVAL_TIMEOUT_MS", 6_000, 500),
+    retrievalTimeoutMs: envInt("OPENWEBUI_RETRIEVAL_TIMEOUT_MS", 10_000, 500),
     retrievalTopK: envInt("OPENWEBUI_RETRIEVAL_TOP_K", 5, 1),
     studentToken: env("OPENWEBUI_STUDENT_TOKEN"),
     familyModel: env("COUPLE_OPENWEBUI_FAMILY_MODEL", "family-beckham"),

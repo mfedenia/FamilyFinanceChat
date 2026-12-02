@@ -166,7 +166,7 @@ test("step 2: retrieval sends only query + collections, so Open WebUI's own RAG 
       { text: "Tony's 403(b) balance: $0.", source: "data-sheet.md", score: 0.41 },
     ]);
     const call = owui.seen.find((s) => s.path === "/api/v1/retrieval/query/collection")!;
-    assert.deepEqual(call.body, { collection_names: ["kb-case"], query: "What life insurance does Tony have?", k: 5 });
+    assert.deepEqual(call.body, { collection_names: ["kb-case"], query: "What life insurance does Tony have?", k: 5, r: 0, hybrid: false });
     assert.deepEqual(await queryKnowledge([], "anything", 2_000), []);
   } finally {
     owui.server.close();

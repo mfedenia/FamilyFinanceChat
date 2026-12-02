@@ -340,31 +340,21 @@ function parseChunks(data: any): Chunk[] {
 }
 
 /**
- * Open WebUI's own search over the collections: POST /api/v1/retrieval/
- * query/collection. If Open WebUI's default (hybrid) search returns 0 chunks
- * for a spoken query, automatically falls back to vector search (`hybrid: false`)
- * so the avatar never hallucinates from an empty retrieval.
+ * Open WebUI's own vector search over the collections: POST /api/v1/retrieval/
+ * query/collection. Uses `hybrid: false` and `r: 0` so spoken queries always
+ * get the top-k vector hits in a single pass without being zeroed out by the
+ * hybrid reranker or relevance threshold.
  */
 export async function queryKnowledge(collections: string[], query: string, timeoutMs: number): Promise<Chunk[]> {
   if (collections.length === 0 || !query.trim()) return [];
   const k = config.openwebui.retrievalTopK;
   const r = await owui("/api/v1/retrieval/query/collection", {
     method: "POST",
-    body: { collection_names: collections, query, k },
-    timeoutMs,
-  });
-  if (!r.ok) throw new Error(`Open WebUI retrieval → HTTP ${r.status}: ${r.text.slice(0, 200)}`);
-  const chunks = parseChunks(r.data);
-  if (chunks.length > 0) return chunks;
-
-  // Fallback: pure vector search with r=0 when hybrid/reranker filters out all hits.
-  const vec = await owui("/api/v1/retrieval/query/collection", {
-    method: "POST",
     body: { collection_names: collections, query, k, r: 0, hybrid: false },
     timeoutMs,
   });
-  if (!vec.ok) return [];
-  return parseChunks(vec.data);
+  if (!r.ok) throw new Error(`Open WebUI retrieval → HTTP ${r.status}: ${r.text.slice(0, 200)}`);
+  return parseChunks(r.data);
 }
 
 // ── 4. Chat write-back ──────────────────────────────────────────────────────
