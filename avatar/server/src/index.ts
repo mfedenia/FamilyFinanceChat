@@ -18,7 +18,7 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
 import type { ClientMessage } from "../../shared/messages";
@@ -416,7 +416,7 @@ function readJson(req: IncomingMessage): Promise<unknown> {
 
 // ── boot (only when run directly, not when imported by tests) ───────────────
 
-const isMain = process.argv[1] && fileURLToPath(import.meta.url) === normalize(process.argv[1]);
+const isMain = process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1]);
 if (isMain) {
   const server = createAppServer();
   server.listen(config.port, () => {
