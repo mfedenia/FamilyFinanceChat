@@ -109,6 +109,8 @@ async function startFakeOpenWebUI(opts: { failFirstChatSave?: boolean } = {}) {
         });
       }
       if (id === "hidden-final-exam") {
+        // Admin key can read it; students get 403.
+        if (auth !== "Bearer admin-key") return send(403, { detail: "Forbidden" });
         return send(200, {
           id,
           name: "Secret Final Exam",
@@ -225,8 +227,11 @@ test("scenario resolution: Tier 1 explicit config, Tier 2 auto-extract + cache, 
     assert.deepEqual(solo.characters[0]!.knowledge.collections, ["kb-vance"]);
     assert.match(solo.characters[0]!.knowledge.text, /480,000/);
 
-    // Tier 1: explicit 3-character scenario + alias matching
+    // Tier 1: explicit 3-character scenario (when maxCharactersPerSession allows 3) + alias matching
+    const prevMax = config.security.maxCharactersPerSession;
+    config.security.maxCharactersPerSession = 3;
     const trio = await loadScenario("exam-trio");
+    config.security.maxCharactersPerSession = prevMax;
     assert.equal(trio.characters.length, 3);
     assert.equal(namedSpeaker("Coco, what do you think about college?", trio.characters), "chloe");
     assert.equal(namedSpeaker("David, and your 401k?", trio.characters), "david");

@@ -27,6 +27,7 @@ import type { Speaker } from "../../shared/messages";
 import { config } from "./config";
 
 const PRESET_TIMEOUT_MS = 8_000;
+const MODEL_LIST_TIMEOUT_MS = 20_000;
 const KNOWLEDGE_TIMEOUT_MS = 15_000;
 /** Open WebUI pages knowledge file lists; it caps non-admin pages at 30. */
 const KNOWLEDGE_PAGE_LIMIT = 30;
@@ -138,12 +139,21 @@ export async function fetchModelPreset(modelId: string): Promise<ModelPreset | n
 
 /**
  * Verify that the signed-in student is permitted to access `modelId` in Open
- * WebUI (`GET /api/models` returns only models visible to the caller).
- * Prevents students from bypassing Open WebUI's exam visibility/group grants
- * by hand-editing `?model=<hidden-exam-id>`.
+ * WebUI. Checks the fast DB-backed `/api/v1/models/model?id=...` endpoint
+ * first (~20ms) and only falls back to `/api/models` (which can be slow when
+ * Open WebUI refreshes upstream providers) if the model isn't a custom preset.
  */
 export async function userCanAccessModel(token: string, modelId: string): Promise<boolean> {
-  const r = await owui("/api/models", { token, timeoutMs: PRESET_TIMEOUT_MS });
+  // Fast path: custom model presets enforce read access directly on this route.
+  const direct = await owui(`/api/v1/models/model?id=${encodeURIComponent(modelId)}`, {
+    token,
+    timeoutMs: PRESET_TIMEOUT_MS,
+  });
+  if (direct.ok && direct.data?.id === modelId) return true;
+  if (direct.status === 401 || direct.status === 403) return false;
+
+  // Fallback for base models or older Open WebUI versions.
+  const r = await owui("/api/models", { token, timeoutMs: MODEL_LIST_TIMEOUT_MS });
   if (!r.ok) {
     throw new Error(`Open WebUI model access check failed (HTTP ${r.status})`);
   }

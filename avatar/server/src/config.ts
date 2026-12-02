@@ -121,8 +121,8 @@ export const config = {
     enforceModelAccess: envBool("ENFORCE_MODEL_ACCESS", Boolean(openwebuiBaseUrl)),
     /** Maximum concurrent live avatar sessions across all students. */
     maxConcurrentSessions: envInt("MAX_CONCURRENT_SESSIONS", 20, 1),
-    /** Maximum characters (LiveAvatar streams) allowed in one scenario. */
-    maxCharactersPerSession: envInt("MAX_CHARACTERS_PER_SESSION", 4, 1),
+    /** Maximum characters (LiveAvatar streams) allowed in one scenario (default 2). */
+    maxCharactersPerSession: envInt("MAX_CHARACTERS_PER_SESSION", 2, 1),
     /** Hard cap on session length (default 30 minutes) to protect billing & exam windows. */
     maxSessionDurationMs: envInt("MAX_SESSION_MINUTES", 30, 1) * 60_000,
     /** Warning sent to browser before hard cap (default 2 minutes). */
