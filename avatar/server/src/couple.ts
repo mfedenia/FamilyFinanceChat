@@ -158,7 +158,10 @@ async function composeAnswer(
 ): Promise<string> {
   const passages = chunks.length
     ? chunks.map((c, i) => `[${i + 1}] (${c.source})\n${c.text.slice(0, 1_500)}`).join("\n\n")
-    : "(nothing relevant found)";
+    : "(no additional passages retrieved)";
+  const preloaded = p.knowledge.text
+    ? `\n\nPrimary client records (always available to ${p.name}):\n${p.knowledge.text}`
+    : "";
   const response = await fetch(config.gptlive.responsesUrl, {
     method: "POST",
     headers: { Authorization: `Bearer ${config.gptlive.apiKey}`, "Content-Type": "application/json" },
@@ -167,17 +170,18 @@ async function composeAnswer(
       model: config.gptlive.responsesModel,
       instructions:
         responsesInstructions(p) +
-        `\n\nPassages from ${p.name}'s case files are given with the question. Use them for facts. If they do ` +
-        `not answer the question and the persona does not either, ${p.name} says plainly that they don't know ` +
-        `or would have to check at home. Never mention passages, files or searching.`,
+        preloaded +
+        `\n\nUse BOTH the primary client records above AND the additional retrieved passages with the question to answer accurately with exact numbers when present. ` +
+        `Only if neither the primary records nor the retrieved passages contain the fact, ${p.name} says plainly that they don't know ` +
+        `or would have to check at home. Never mention passages, records, files or searching.`,
       input: [
         {
           role: "user",
           content:
             `Recent conversation:\n${history.join("\n") || "(just started)"}\n\n` +
-            `Passages from ${p.name}'s case files:\n${passages}\n\n` +
+            `Additional retrieved passages from ${p.name}'s case files:\n${passages}\n\n` +
             `The adviser just asked: "${question || "(could not hear the question)"}"\n` +
-            `Reply with only what ${p.name} says.`,
+            `Reply with only what ${p.name} says aloud (1–3 short natural sentences).`,
         },
       ],
       max_output_tokens: 400,
@@ -880,12 +884,23 @@ export class CoupleSession implements LiveSession {
           return [] as Chunk[];
         })
         .then((chunks) => {
-          if (chunks.length > 0) return chunks;
+          if (chunks.length >= 2) return chunks;
           const local = searchLocalKnowledge(knowledge.rawFiles, question);
           if (local.length > 0) {
-            this.log(`Open WebUI retrieval returned 0 chunks — local-kb fallback matched ${local.length} chunks`);
+            this.log(
+              `Open WebUI retrieval returned ${chunks.length} chunk(s) — supplemented with ${local.length} local-kb chunks`,
+            );
           }
-          return local;
+          const seen = new Set(chunks.map((c) => c.text.slice(0, 120)));
+          const merged = [...chunks];
+          for (const c of local) {
+            if (merged.length >= config.openwebui.retrievalTopK) break;
+            if (!seen.has(c.text.slice(0, 120))) {
+              seen.add(c.text.slice(0, 120));
+              merged.push(c);
+            }
+          }
+          return merged;
         });
       this.searches.set(key, hit);
       hit.catch(() => this.searches.delete(key));
