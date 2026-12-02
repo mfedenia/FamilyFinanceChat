@@ -28,6 +28,7 @@ import {
   appendToChat,
   createChat,
   queryKnowledge,
+  searchLocalKnowledge,
   type Chunk,
   type OpenWebUIUser,
   type SpouseKnowledge,
@@ -845,7 +846,7 @@ export class CoupleSession implements LiveSession {
 
     let chunks: Chunk[] = [];
     try {
-      chunks = await this.search(p.knowledge.collections, question);
+      chunks = await this.search(p.knowledge, question);
       const answer = await composeAnswer(p, this.history.slice(-HISTORY_LINES), question, chunks);
       if (round !== this.round || this.stopping) {
         participant.bridge.append(
@@ -869,11 +870,23 @@ export class CoupleSession implements LiveSession {
     }
   }
 
-  private search(collections: string[], question: string): Promise<Chunk[]> {
-    const key = `${collections.join(",")}|${question}`;
+  private search(knowledge: SpouseKnowledge, question: string): Promise<Chunk[]> {
+    const key = `${knowledge.collections.join(",")}|${question}`;
     let hit = this.searches.get(key);
     if (!hit) {
-      hit = queryKnowledge(collections, question, config.openwebui.retrievalTimeoutMs);
+      hit = queryKnowledge(knowledge.collections, question, config.openwebui.retrievalTimeoutMs)
+        .catch((err: unknown) => {
+          this.log(`Open WebUI retrieval error (${err instanceof Error ? err.message : err}) — using local-kb fallback`);
+          return [] as Chunk[];
+        })
+        .then((chunks) => {
+          if (chunks.length > 0) return chunks;
+          const local = searchLocalKnowledge(knowledge.rawFiles, question);
+          if (local.length > 0) {
+            this.log(`Open WebUI retrieval returned 0 chunks — local-kb fallback matched ${local.length} chunks`);
+          }
+          return local;
+        });
       this.searches.set(key, hit);
       hit.catch(() => this.searches.delete(key));
     }

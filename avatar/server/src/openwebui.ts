@@ -44,6 +44,12 @@ export interface SpouseKnowledge {
   files: string[];
   /** True when the text was cut to fit the instructions budget. */
   truncated: boolean;
+  /**
+   * Full text of every attached Knowledge Base file kept in memory as a
+   * zero-latency, rate-limit-proof fallback if Open WebUI's external reranker
+   * returns 0 chunks or times out during an exam.
+   */
+  rawFiles?: { name: string; content: string }[];
 }
 
 export interface Personas {
@@ -295,27 +301,36 @@ export async function loadKnowledge(refs: KnowledgeRef[]): Promise<SpouseKnowled
 
   const max = config.openwebui.knowledgeMaxChars;
   const parts: string[] = [];
+  const rawFiles: { name: string; content: string }[] = [];
   let used = 0;
   let truncated = false;
   for (const f of files.values()) {
     const body = await fileText(f.id);
     if (!body) continue;
+    rawFiles.push({ name: f.name, content: body });
+    if (truncated) continue;
     const block = `### ${f.name}\n${body}`;
     const room = max - used;
     if (room <= 200) {
       truncated = true;
-      break;
+      continue;
     }
     if (block.length > room) {
       parts.push(`${block.slice(0, room)}\n[…cut; ask the backend for the rest]`);
       used = max;
       truncated = true;
-      break;
+      continue;
     }
     parts.push(block);
     used += block.length + 2;
   }
-  return { text: parts.join("\n\n"), collections: [...collections], files: [...files.values()].map((f) => f.name), truncated };
+  return {
+    text: parts.join("\n\n"),
+    collections: [...collections],
+    files: [...files.values()].map((f) => f.name),
+    truncated,
+    rawFiles,
+  };
 }
 
 // ── 3. Retrieval (per delegated turn) ───────────────────────────────────────
@@ -355,6 +370,65 @@ export async function queryKnowledge(collections: string[], query: string, timeo
   });
   if (!r.ok) throw new Error(`Open WebUI retrieval → HTTP ${r.status}: ${r.text.slice(0, 200)}`);
   return parseChunks(r.data);
+}
+
+const STOP_WORDS = new Set([
+  "the", "and", "for", "that", "this", "with", "you", "your", "are", "was", "were", "have", "has", "had",
+  "can", "could", "would", "should", "what", "which", "who", "how", "when", "where", "why", "about",
+  "from", "into", "just", "right", "now", "kind", "some", "any", "not", "but", "yes", "yeah", "okay",
+  "um", "uh", "like", "tell", "know", "think", "really", "very", "more", "than", "also", "then",
+]);
+
+function tokenize(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9$%]+/g, " ")
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+}
+
+/**
+ * Local in-memory passage search over the Open WebUI Knowledge Base files.
+ * Used as an exam-safe fallback whenever Open WebUI's retrieval endpoint
+ * returns 0 chunks (e.g., external reranker rate limits) or times out.
+ */
+export function searchLocalKnowledge(
+  rawFiles: { name: string; content: string }[] | undefined,
+  query: string,
+  topK = config.openwebui.retrievalTopK,
+): Chunk[] {
+  if (!rawFiles || rawFiles.length === 0 || !query.trim()) return [];
+  const qTokens = [...new Set(tokenize(query))];
+  if (qTokens.length === 0) return [];
+
+  const CHUNK_SIZE = 1_200;
+  const OVERLAP = 200;
+  const scored: Chunk[] = [];
+
+  for (const file of rawFiles) {
+    const clean = file.content.replace(/\s+/g, " ").trim();
+    for (let start = 0; start < clean.length; start += CHUNK_SIZE - OVERLAP) {
+      const slice = clean.slice(start, start + CHUNK_SIZE);
+      const lower = slice.toLowerCase();
+      let score = 0;
+      let matched = 0;
+      for (const tok of qTokens) {
+        if (lower.includes(tok)) {
+          matched += 1;
+          // Longer/more-specific terms (e.g. "rockwell", "401k", "special") score higher.
+          score += 1 + Math.min(tok.length, 10) * 0.15;
+        }
+      }
+      if (matched > 0) {
+        // Bonus when multiple query terms co-occur in the same passage.
+        score += matched * matched * 0.5;
+        scored.push({ text: slice, source: `${file.name} (local-kb)`, score: +score.toFixed(2) });
+      }
+      if (start + CHUNK_SIZE >= clean.length) break;
+    }
+  }
+
+  return scored.sort((a, b) => (b.score ?? 0) - (a.score ?? 0)).slice(0, topK);
 }
 
 // ── 4. Chat write-back ──────────────────────────────────────────────────────
