@@ -336,7 +336,7 @@ export async function queryKnowledge(collections: string[], query: string, timeo
   if (collections.length === 0 || !query.trim()) return [];
   const r = await owui("/api/v1/retrieval/query/collection", {
     method: "POST",
-    body: { collection_names: collections, query },
+    body: { collection_names: collections, query, k: config.openwebui.retrievalTopK },
     timeoutMs,
   });
   if (!r.ok) throw new Error(`Open WebUI retrieval → HTTP ${r.status}: ${r.text.slice(0, 200)}`);
