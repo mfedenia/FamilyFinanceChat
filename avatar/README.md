@@ -41,7 +41,7 @@ The browser never holds an API key. It receives LiveKit credentials for each ava
   - Per-student model access verification (`ENFORCE_MODEL_ACCESS=true` → `403` for hidden/private exams).
   - Single-use 60s WebSocket tickets + constant-time `stop_token` verification.
   - Per-student session replacement, global concurrency cap (`MAX_CONCURRENT_SESSIONS=20` → `503`), 30-minute hard duration cap with 2-minute advance warning, and 120s idle watchdog.
-  - Automatic Open WebUI chat write-back with 3× retry + atomic local JSON backup in `TRANSCRIPTS_DIR` (text only; audio is never stored).
+  - Incremental Open WebUI chat write-back after every completed turn (with 3× retry and idempotent in-place session sync) + atomic local JSON checkpoints in `TRANSCRIPTS_DIR` so transcripts survive both disconnects and server crashes (text only; audio is never stored).
 - **Automatic starter button sync:** `syncAvatarSuggestionPrompts()` runs on boot and every 60s to ensure any Open WebUI model with `avatar_banner` or `talk_with_avatar` enabled gets a one-click **"🎥 Talk to \<Name\> face to face"** starter card.
 
 ---
@@ -78,11 +78,34 @@ The frontend is built with `base: "./"` (`web/vite.config.ts`) and uses relative
 
 ---
 
+## Open WebUI Side Configuration
+
+### 1. One-Time Admin Setup (Functions & Valves)
+1. **API Key:** In Open WebUI, open **Settings → Account → API Keys**, create an admin key, and set `OPENWEBUI_API_KEY` in `.env`.
+2. **Install the two Functions** (automated):
+   - Local dev: `pnpm --dir avatar openwebui:setup` (sets `AVATAR_APP_URL=http://localhost:5173`)
+   - Production: `AVATAR_APP_URL=https://$PUBLIC_HOSTNAME/avatar pnpm --dir avatar openwebui:setup`
+3. **Verify or edit in Open WebUI UI:** Go to **Admin Panel → Functions** and confirm both **`Avatar banner`** (Filter) and **`Talk with avatar`** (Action) are **Active** (enabled) and **not Global** (so they only appear on avatar-enabled models). Click each function's **Valves (gear icon)** to inspect or change `AVATAR_APP_URL` if your URL changes (e.g., `http://localhost:5173` for local dev vs `https://<domain>/avatar` behind Caddy).
+
+### 2. Per-Model Setup & Setting the Number of Spouses / Avatars
+In Open WebUI **Workspace → Models → Edit Model**:
+1. Under **Filters**, check **`Avatar banner`**; under **Actions**, check **`Talk with avatar`**. (Within 60s, the avatar server automatically adds the one-click **"🎥 Talk to \<Name\> face to face"** starter card.)
+2. **Control how many spouses / clients appear** (otherwise auto-detected from the System Prompt):
+   - **Tag (count only):** add `avatars:1` (solo client) or `avatars:2` (couple) in the model's **Tags** field.
+   - **One-liner in System Prompt or Description *(recommended)*:** put a single line at the top, e.g.
+     ```text
+     AVATARS: Tony (male), Antonella (female)
+     ```
+     or `AVATARS: Dr. Elena Vance (female)`. This line is stripped before the AI sees the prompt and skips LLM auto-extraction.
+   - **Full custom JSON:** embed `<!-- avatar-config { ... } -->` in the System Prompt to pin specific LiveAvatar IDs, OpenAI voices, or per-character prompts (see [PROFESSOR_GUIDE.md](./PROFESSOR_GUIDE.md#3-controlling-the-number-of-avatars-1-2-or-more) for the full schema).
+
+---
+
 ## Verification & Tests
 
 ```bash
 cd avatar
 pnpm typecheck                       # server + web TypeScript check
 pnpm build                           # production Vite bundle (web/dist)
-npx tsx --test server/test/*.test.ts # 16 unit & integration tests (no network)
+npx tsx --test server/test/*.test.ts # 18 unit & integration tests (no network)
 ```

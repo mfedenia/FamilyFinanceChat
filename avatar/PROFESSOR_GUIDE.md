@@ -11,7 +11,7 @@ This guide explains how to create, configure, and run **live voice + video avata
 - The avatar(s) automatically use:
   - Your model's **System Prompt** (personality, rules, boundaries)
   - Your model's attached **Knowledge Bases** (case data sheets, PDFs, benefit guides)
-- When the student clicks **End meeting** (or closes the popup), the full conversation transcript is automatically saved back into **that same Open WebUI chat** under the student's account — ready for the **Grading Dashboard** just like a text chat.
+- Each completed turn is saved incrementally back into **that same Open WebUI chat** under the student's account (and finalized when the student clicks **End meeting** or closes the popup) — ready for the **Grading Dashboard** just like a text chat.
 
 ---
 
@@ -142,7 +142,7 @@ Paste an invisible HTML comment anywhere in your **System Prompt**:
 | **One live session per student** | If a student refreshes or opens a second tab, their prior session is cleanly closed and saved automatically (no lockout, no double billing). |
 | **Duration cap** | Meetings automatically warn at **28 minutes** and end + save at **30 minutes** (configurable by admin). |
 | **Idle protection** | Abandoned tabs with no microphone stream for **2 minutes** are automatically closed and saved. |
-| **Transcript durability** | Transcripts save back into the student's Open WebUI chat with automatic retries on transient errors, **and** a backup JSON copy is always written on the server. |
+| **Transcript durability** | Completed turns are saved incrementally throughout the call into the student's Open WebUI chat (with automatic retries on transient errors) **and** checkpointed atomically to a local JSON backup on the server, so transcripts survive both disconnects and unexpected crashes. |
 | **Audio privacy** | Only text transcripts are stored; student audio is never saved to disk. |
 
 ---
