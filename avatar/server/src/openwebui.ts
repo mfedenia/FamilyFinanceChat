@@ -566,10 +566,16 @@ export async function createChat(token: string, chat: Record<string, unknown>, t
 }
 
 /**
- * Append new messages to an existing Open WebUI chat (GET /api/v1/chats/{id}
- * then POST /api/v1/chats/{id}), chaining them onto `history.currentId` and
- * rebuilding the flat `messages` list to match the active branch. Retries on
- * transient failures so exam transcripts are never lost.
+ * Append or incrementally sync a session's messages into an existing Open WebUI
+ * chat (GET /api/v1/chats/{id} then POST /api/v1/chats/{id}), chaining them
+ * onto `history.currentId` and rebuilding the flat `messages` list to match the
+ * active branch.
+ *
+ * When `sessionId` is supplied, any messages already written by the same avatar
+ * session (`metadata.avatarSessionId === sessionId`) are replaced in place from
+ * their original anchor parent so incremental turn-by-turn saves and retries
+ * never duplicate messages and preserve merged `user -> assistant` alternation.
+ * Retries on transient failures so exam transcripts are never lost.
  */
 export async function appendToChat(
   token: string,
@@ -581,6 +587,7 @@ export async function appendToChat(
     role: string;
   }>,
   tags: string[] = [],
+  sessionId?: string,
 ): Promise<string> {
   await withRetry(`chats/${chatId}`, async () => {
     const existing = await owui(`/api/v1/chats/${encodeURIComponent(chatId)}`, {
@@ -595,11 +602,49 @@ export async function appendToChat(
     const historyMessages: Record<string, any> =
       history.messages && typeof history.messages === "object" ? { ...history.messages } : {};
 
-    let parentId: string | null = typeof history.currentId === "string" ? history.currentId : null;
-    if (!parentId && Array.isArray(chat.messages) && chat.messages.length > 0) {
-      const tail = chat.messages.at(-1);
-      if (typeof tail?.id === "string") parentId = tail.id;
+    let parentId: string | null = null;
+    let foundSessionMessages = false;
+
+    if (sessionId) {
+      const sessionMsgIds = new Set<string>();
+      for (const [id, m] of Object.entries(historyMessages)) {
+        if (m && typeof m === "object" && m.metadata?.avatarSessionId === sessionId) {
+          sessionMsgIds.add(id);
+        }
+      }
+      if (sessionMsgIds.size > 0) {
+        foundSessionMessages = true;
+        // Locate the first message of this session (whose parent is outside this session).
+        let anchorId: string | null = null;
+        for (const id of sessionMsgIds) {
+          const pid = typeof historyMessages[id]?.parentId === "string" ? historyMessages[id].parentId : null;
+          if (!pid || !sessionMsgIds.has(pid)) {
+            anchorId = pid;
+            break;
+          }
+        }
+        for (const id of sessionMsgIds) {
+          delete historyMessages[id];
+        }
+        if (anchorId && historyMessages[anchorId]) {
+          const anchor = historyMessages[anchorId];
+          const children = Array.isArray(anchor.childrenIds)
+            ? anchor.childrenIds.filter((cid: unknown) => typeof cid === "string" && !sessionMsgIds.has(cid))
+            : [];
+          historyMessages[anchorId] = { ...anchor, childrenIds: children };
+        }
+        parentId = anchorId;
+      }
     }
+
+    if (!foundSessionMessages) {
+      parentId = typeof history.currentId === "string" ? history.currentId : null;
+      if (!parentId && Array.isArray(chat.messages) && chat.messages.length > 0) {
+        const tail = chat.messages.at(-1);
+        if (typeof tail?.id === "string") parentId = tail.id;
+      }
+    }
+
     const parentMsg = parentId ? historyMessages[parentId] : null;
     const parentRole = typeof parentMsg?.role === "string" ? parentMsg.role : null;
 

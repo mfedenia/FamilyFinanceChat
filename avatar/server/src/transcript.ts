@@ -78,6 +78,7 @@ export interface OpenWebUIMessage {
   modelIdx?: number;
   models?: string[];
   done?: boolean;
+  metadata?: Record<string, unknown>;
 }
 
 export interface SpeakerMetrics {
@@ -207,10 +208,12 @@ export class TranscriptRecorder {
     names: Record<Speaker, string>;
     parentId?: string | null;
     parentRole?: string | null;
+    avatarSessionId?: string;
   }): OpenWebUIMessage[] {
     const turns = this.list().filter((t) => t.text.trim());
     if (turns.length === 0) return [];
     const models = [...new Set(Object.values(opts.models))];
+    const metadata = opts.avatarSessionId ? { avatarSessionId: opts.avatarSessionId } : undefined;
     const merged: OpenWebUIMessage[] = [];
 
     const firstRole = turns[0]!.speaker === "adviser" ? "user" : "assistant";
@@ -223,6 +226,7 @@ export class TranscriptRecorder {
         content: "[Started avatar meeting]",
         timestamp: Math.floor(Date.parse(turns[0]!.started_at) / 1000),
         models,
+        ...(metadata ? { metadata } : {}),
       });
     }
 
@@ -245,6 +249,7 @@ export class TranscriptRecorder {
         role,
         content: line,
         timestamp: Math.floor(Date.parse(t.started_at) / 1000),
+        ...(metadata ? { metadata } : {}),
       };
       if (role === "assistant") {
         const who = t.speaker as Speaker;
@@ -274,6 +279,7 @@ export class TranscriptRecorder {
     title: string;
     models: Record<Speaker, string>;
     names: Record<Speaker, string>;
+    avatarSessionId?: string;
   }): Record<string, unknown> | null {
     const merged = this.toOpenWebUIMessages(opts);
     if (merged.length === 0) return null;

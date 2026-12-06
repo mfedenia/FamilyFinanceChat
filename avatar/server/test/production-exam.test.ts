@@ -17,7 +17,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
@@ -37,9 +37,11 @@ const readBody = async (req: IncomingMessage) => {
   return s ? JSON.parse(s) : null;
 };
 
-async function startFakeOpenWebUI(opts: { failFirstChatSave?: boolean } = {}) {
+async function startFakeOpenWebUI(opts: { failFirstChatSave?: boolean; initialChats?: Record<string, any> } = {}) {
   let chatSaveAttempts = 0;
+  let chatUpdateAttempts = 0;
   const chats: any[] = [];
+  const chatsById = new Map<string, any>(Object.entries(opts.initialChats ?? {}));
   const server = createServer(async (req, res) => {
     const url = new URL(req.url!, "http://x");
     const b = req.method === "POST" ? await readBody(req) : null;
@@ -133,8 +135,24 @@ async function startFakeOpenWebUI(opts: { failFirstChatSave?: boolean } = {}) {
       if (opts.failFirstChatSave && chatSaveAttempts === 1) {
         return send(503, { detail: "Temporary database busy" });
       }
+      const id = `chat-${chats.length + 1}`;
       chats.push(b.chat);
-      return send(200, { id: `chat-${chats.length}`, title: b.chat.title });
+      chatsById.set(id, b.chat);
+      return send(200, { id, title: b.chat.title });
+    }
+    const chatMatch = /^\/api\/v1\/chats\/([^/]+)$/.exec(p);
+    if (chatMatch) {
+      const id = decodeURIComponent(chatMatch[1]!);
+      if (req.method === "GET") {
+        const existing = chatsById.get(id);
+        if (!existing) return send(404, { detail: "Chat not found" });
+        return send(200, { id, chat: existing });
+      }
+      if (req.method === "POST") {
+        chatUpdateAttempts += 1;
+        chatsById.set(id, b.chat);
+        return send(200, { id, chat: b.chat });
+      }
     }
     if (/^\/api\/v1\/chats\/[^/]+\/tags$/.test(p)) return send(200, []);
     return send(404, { detail: "not found" });
@@ -144,7 +162,9 @@ async function startFakeOpenWebUI(opts: { failFirstChatSave?: boolean } = {}) {
   return {
     server,
     chats,
+    chatsById,
     getChatSaveAttempts: () => chatSaveAttempts,
+    getChatUpdateAttempts: () => chatUpdateAttempts,
     url: `http://127.0.0.1:${(server.address() as any).port}`,
   };
 }
@@ -519,5 +539,148 @@ test("syncAvatarSuggestionPrompts: adds one-click starter prompt to avatar-enabl
     assert.equal(updates, 1);
   } finally {
     server.close();
+  }
+});
+
+test("B13 incremental saving: persists completed turns to Open WebUI and local disk before stop (crash recovery)", async () => {
+  const owui = await startFakeOpenWebUI();
+  const dir = mkdtempSync(join(tmpdir(), "exam-incremental-"));
+  try {
+    Object.assign(config.openwebui, { baseUrl: owui.url, apiKey: "admin-key", tonyModel: "", antonellaModel: "" });
+    config.transcripts.dir = dir;
+    const solo = await loadScenario("exam-solo");
+    const fakeUp = { sessionId: "up-inc-1", livekitUrl: "wss://lk", livekitClientToken: "tok", wsUrl: "ws://127.0.0.1:9" };
+    const session = new CoupleSession(
+      solo,
+      { elena: fakeUp },
+      () => {},
+      { token: "student-1", user: { id: "u-1", name: "Alice", email: "alice@wisc.edu" } },
+    );
+    session.log = () => {};
+    session.emit = () => {};
+
+    const elena = session.participants.elena!;
+
+    // Streaming (incomplete) turn must NOT trigger a premature Open WebUI save.
+    session.onParticipantTurn(elena, { id: "u1", role: "user", text: "What are your", done: false });
+    await session.waitForCheckpoints();
+    assert.equal(owui.getChatSaveAttempts(), 0, "incomplete turn should not create chat");
+    assert.equal(readdirSync(dir).length, 0, "incomplete turn should not write local checkpoint");
+
+    // First completed turn creates Open WebUI chat + writes local JSON checkpoint.
+    session.onParticipantTurn(elena, { id: "u1", role: "user", text: "What are your retirement goals?", done: true });
+    await session.waitForCheckpoints();
+    assert.equal(owui.getChatSaveAttempts(), 1, "first completed turn creates chat");
+    assert.equal(session.openWebUIChatId, "chat-1");
+    assert.equal(owui.chatsById.get("chat-1").messages.length, 1);
+    assert.equal(owui.chatsById.get("chat-1").messages[0].content, "What are your retirement goals?");
+
+    const filesAfterTurn1 = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    assert.equal(filesAfterTurn1.length, 1);
+    const snap1 = JSON.parse(readFileSync(join(dir, filesAfterTurn1[0]!), "utf8"));
+    assert.equal(snap1.end_reason, "in_progress");
+    assert.equal(snap1.openwebui_chat_id, "chat-1");
+    assert.equal(snap1.turns.length, 1);
+
+    // Second completed turn updates the SAME Open WebUI chat in place (no duplicate chat or duplicate messages).
+    session.onParticipantTurn(elena, { id: "a1", role: "assistant", text: "I want to retire at 60.", done: true });
+    await session.waitForCheckpoints();
+    assert.equal(owui.getChatSaveAttempts(), 1, "must not create a second chat");
+    assert.equal(owui.getChatUpdateAttempts(), 1, "should update chat-1 in place");
+    const chatAfterTurn2 = owui.chatsById.get("chat-1");
+    assert.equal(chatAfterTurn2.messages.length, 2);
+    assert.equal(chatAfterTurn2.messages[0].role, "user");
+    assert.equal(chatAfterTurn2.messages[1].role, "assistant");
+    assert.equal(chatAfterTurn2.messages[1].content, "Elena: I want to retire at 60.");
+
+    // Local checkpoint is overwritten atomically at the same path (still 1 file, now 2 turns).
+    const filesAfterTurn2 = readdirSync(dir).filter((f) => f.endsWith(".json"));
+    assert.equal(filesAfterTurn2.length, 1);
+    const snap2 = JSON.parse(readFileSync(join(dir, filesAfterTurn2[0]!), "utf8"));
+    assert.equal(snap2.end_reason, "in_progress");
+    assert.equal(snap2.turns.length, 2);
+
+    // Final stop flushes any new turn and marks the local file with the final end_reason.
+    session.onParticipantTurn(elena, { id: "u2", role: "user", text: "How much have you saved so far?", done: false });
+    await session.stop("client_stop");
+    assert.equal(owui.getChatSaveAttempts(), 1);
+    assert.equal(owui.chatsById.get("chat-1").messages.length, 3, "final stop should include partial last turn");
+    const snapFinal = JSON.parse(readFileSync(join(dir, filesAfterTurn2[0]!), "utf8"));
+    assert.equal(snapFinal.end_reason, "client_stop");
+    assert.equal(snapFinal.turns.length, 3);
+  } finally {
+    owui.server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("B13 incremental saving into an existing Open WebUI chat preserves prior messages without duplication", async () => {
+  const existingChat = {
+    title: "Existing Advising Chat",
+    models: ["exam-solo"],
+    history: {
+      currentId: "m-2",
+      messages: {
+        "m-1": { id: "m-1", parentId: null, childrenIds: ["m-2"], role: "user", content: "Prior question", timestamp: 1000 },
+        "m-2": { id: "m-2", parentId: "m-1", childrenIds: [], role: "assistant", content: "Prior answer", timestamp: 1001 },
+      },
+    },
+    messages: [
+      { id: "m-1", parentId: null, childrenIds: ["m-2"], role: "user", content: "Prior question", timestamp: 1000 },
+      { id: "m-2", parentId: "m-1", childrenIds: [], role: "assistant", content: "Prior answer", timestamp: 1001 },
+    ],
+  };
+  const owui = await startFakeOpenWebUI({ initialChats: { "existing-42": existingChat } });
+  const dir = mkdtempSync(join(tmpdir(), "exam-incremental-existing-"));
+  try {
+    Object.assign(config.openwebui, { baseUrl: owui.url, apiKey: "admin-key", tonyModel: "", antonellaModel: "" });
+    config.transcripts.dir = dir;
+    const solo = await loadScenario("exam-solo");
+    const fakeUp = { sessionId: "up-inc-2", livekitUrl: "wss://lk", livekitClientToken: "tok", wsUrl: "ws://127.0.0.1:9" };
+    const session = new CoupleSession(
+      solo,
+      { elena: fakeUp },
+      () => {},
+      { token: "student-1", user: { id: "u-1", name: "Alice", email: "alice@wisc.edu" } },
+      "existing-42",
+    );
+    session.log = () => {};
+    session.emit = () => {};
+
+    const elena = session.participants.elena!;
+
+    // Turn 1 appended after m-2.
+    session.onParticipantTurn(elena, { id: "u1", role: "user", text: "Let us talk live.", done: true });
+    await session.waitForCheckpoints();
+    let chat = owui.chatsById.get("existing-42");
+    assert.equal(chat.messages.length, 3);
+    assert.equal(chat.messages[0].id, "m-1");
+    assert.equal(chat.messages[1].id, "m-2");
+    assert.equal(chat.messages[2].content, "Let us talk live.");
+    assert.equal(chat.messages[2].parentId, "m-2");
+
+    // Turn 2 updates the appended suffix in place without duplicating turn 1 or touching m-1/m-2.
+    session.onParticipantTurn(elena, { id: "a1", role: "assistant", text: "Sounds great.", done: true });
+    await session.waitForCheckpoints();
+    chat = owui.chatsById.get("existing-42");
+    assert.equal(chat.messages.length, 4);
+    assert.equal(chat.messages[0].id, "m-1");
+    assert.equal(chat.messages[1].id, "m-2");
+    assert.equal(chat.messages[2].content, "Let us talk live.");
+    assert.equal(chat.messages[3].content, "Elena: Sounds great.");
+
+    // Back-to-back assistant turn merges cleanly into the same assistant message.
+    session.onParticipantTurn(elena, { id: "a2", role: "assistant", text: "Where should we start?", done: true });
+    await session.waitForCheckpoints();
+    chat = owui.chatsById.get("existing-42");
+    assert.equal(chat.messages.length, 4, "back-to-back assistant turns must stay merged");
+    assert.equal(chat.messages[3].content, "Elena: Sounds great.\n\nElena: Where should we start?");
+
+    await session.stop("client_stop");
+    assert.equal(session.openWebUIChatId, "existing-42");
+    assert.equal(owui.getChatSaveAttempts(), 0, "should never fork a new chat when existing chat succeeds");
+  } finally {
+    owui.server.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -482,6 +482,17 @@ export class CoupleSession implements LiveSession {
 
   // ── transcript ──
   readonly transcript = new TranscriptRecorder();
+  /** Active Open WebUI chat ID once created or targeted (used for incremental updates). */
+  private activeChatId: string | null = null;
+  /** Whether we have already attached the ["avatar"] tag to `activeChatId`. */
+  private chatTagged = false;
+  /** Serialized background queue for incremental transcript persistence. */
+  private checkpointQueue: Promise<void> = Promise.resolve();
+  /** Coalesces rapid turn completions while a checkpoint is already running. */
+  private checkpointScheduled = false;
+  /** Monotonic version bumped whenever the transcript changes. */
+  private transcriptVersion = 0;
+  private savedOpenWebUIVersion = -1;
   private readonly startedAt = new Date();
 
   constructor(
@@ -567,16 +578,62 @@ export class CoupleSession implements LiveSession {
     await Promise.all(Object.values(this.participants).map((p) => p.bridge.close()));
     for (const p of Object.values(this.participants)) p.media.close();
     this.frontend = null;
+    // Wait for any in-flight incremental checkpoint before running the final flush.
+    await this.checkpointQueue;
     this.openWebUIChatId = await this.saveToOpenWebUI();
     this.saveTranscript(reason, this.openWebUIChatId);
   }
 
+  /**
+   * Queue an incremental checkpoint after a completed turn so transcripts survive
+   * unexpected server crashes (OOM / SIGKILL / power loss) in addition to normal
+   * disconnects. Serialized and coalesced so live audio is never blocked.
+   */
+  private scheduleCheckpoint(): void {
+    if (this.stopping || this.checkpointScheduled) return;
+    this.checkpointScheduled = true;
+    this.checkpointQueue = this.checkpointQueue
+      .then(async () => {
+        this.checkpointScheduled = false;
+        if (this.stopping) return;
+        await this.flushCheckpoint();
+      })
+      .catch((err: unknown) => {
+        this.checkpointScheduled = false;
+        this.log(`incremental transcript checkpoint failed: ${err instanceof Error ? err.message : err}`);
+      });
+  }
+
+  /** Wait for any pending incremental checkpoint to finish (useful in tests). */
+  waitForCheckpoints(): Promise<void> {
+    return this.checkpointQueue;
+  }
+
+  private async flushCheckpoint(): Promise<void> {
+    // 1. Atomic local checkpoint first so disk always has the latest completed turn
+    //    even if Open WebUI is temporarily unreachable.
+    this.saveTranscript("in_progress", this.openWebUIChatId, true);
+    // 2. Sync to Open WebUI (creates chat on first completed turn, updates in place thereafter).
+    const prevId = this.openWebUIChatId;
+    const chatId = await this.saveToOpenWebUI();
+    if (chatId && chatId !== prevId) {
+      this.saveTranscript("in_progress", chatId, true);
+    }
+  }
+
   private async saveToOpenWebUI(): Promise<string | null> {
     if (!this.student || !config.openwebui.baseUrl) {
-      this.log('not saved to Open WebUI: no student sign-in (open from Open WebUI\'s "Talk to the avatar" button)');
+      if (this.stopping) {
+        this.log('not saved to Open WebUI: no student sign-in (open from Open WebUI\'s "Talk to the avatar" button)');
+      }
       return null;
     }
     if (this.transcript.list().filter((t) => t.text.trim()).length === 0) return null;
+
+    const targetVersion = this.transcriptVersion;
+    if (this.activeChatId && targetVersion === this.savedOpenWebUIVersion) {
+      return this.activeChatId;
+    }
 
     const models: Record<Speaker, string> = {};
     const names: Record<Speaker, string> = {};
@@ -585,19 +642,41 @@ export class CoupleSession implements LiveSession {
       names[c.id] = c.name;
     }
 
-    if (this.targetChatId) {
+    const chatIdToUpdate = this.activeChatId ?? this.targetChatId;
+    if (chatIdToUpdate) {
       try {
+        const tags = this.chatTagged ? [] : ["avatar"];
         const id = await appendToChat(
           this.student.token,
-          this.targetChatId,
-          ({ parentId, parentRole }) => this.transcript.toOpenWebUIMessages({ models, names, parentId, parentRole }),
-          ["avatar"],
+          chatIdToUpdate,
+          ({ parentId, parentRole }) =>
+            this.transcript.toOpenWebUIMessages({
+              models,
+              names,
+              parentId,
+              parentRole,
+              avatarSessionId: this.sessionId,
+            }),
+          tags,
+          this.sessionId,
         );
-        this.log(`appended to Open WebUI chat ${id}${this.student.user ? ` for ${this.student.user.email}` : ""}`);
+        this.activeChatId = id;
+        this.openWebUIChatId = id;
+        this.chatTagged = true;
+        this.savedOpenWebUIVersion = targetVersion;
+        this.log(
+          `${this.stopping ? "saved" : "checkpointed"} to Open WebUI chat ${id}${this.student.user ? ` for ${this.student.user.email}` : ""}`,
+        );
         return id;
       } catch (err) {
+        if (this.activeChatId) {
+          this.log(
+            `Open WebUI sync to chat ${this.activeChatId} failed (local transcript preserved): ${err instanceof Error ? err.message : err}`,
+          );
+          return this.activeChatId;
+        }
         this.log(
-          `Open WebUI append to chat ${this.targetChatId} failed (${err instanceof Error ? err.message : err}) — falling back to new chat`,
+          `Open WebUI append to chat ${chatIdToUpdate} failed (${err instanceof Error ? err.message : err}) — falling back to new chat`,
         );
       }
     }
@@ -607,10 +686,15 @@ export class CoupleSession implements LiveSession {
       title: `[Avatar] ${this.scenario.title} — ${day} UTC`,
       models,
       names,
+      avatarSessionId: this.sessionId,
     });
     if (!chat) return null;
     try {
       const id = await createChat(this.student.token, chat, ["avatar"]);
+      this.activeChatId = id;
+      this.openWebUIChatId = id;
+      this.chatTagged = true;
+      this.savedOpenWebUIVersion = targetVersion;
       this.log(`saved to Open WebUI as chat ${id}${this.student.user ? ` for ${this.student.user.email}` : ""}`);
       return id;
     } catch (err) {
@@ -619,7 +703,7 @@ export class CoupleSession implements LiveSession {
     }
   }
 
-  private saveTranscript(reason: string, openWebUIChatId: string | null = null): void {
+  private saveTranscript(reason: string, openWebUIChatId: string | null = null, quiet = false): void {
     const t = config.transcripts;
     const u = this.student?.user;
     try {
@@ -637,7 +721,7 @@ export class CoupleSession implements LiveSession {
         endReason: reason,
         openWebUIChatId,
       });
-      this.log(file ? `transcript saved: ${file}` : "transcript empty — nothing saved");
+      if (!quiet) this.log(file ? `transcript saved: ${file}` : "transcript empty — nothing saved");
     } catch (err) {
       this.log(`transcript save failed: ${err instanceof Error ? err.message : err}`);
     }
@@ -726,7 +810,9 @@ export class CoupleSession implements LiveSession {
     const id = `${who}_${turn.id}`;
     this.emit({ type: "turn", ...turn, id, speaker: who });
     this.transcript.record(id, who, turn.text, turn.done);
+    if (turn.text.trim()) this.transcriptVersion += 1;
     if (!turn.done || !turn.text.trim()) return;
+    this.scheduleCheckpoint();
 
     const p = participant.profile;
     const said = turn.text.trim().slice(0, 600);
@@ -902,6 +988,8 @@ export class CoupleSession implements LiveSession {
     if (turn.text.trim()) this.adviserNow = turn.text.trim();
     this.emit({ type: "turn", ...turn, id });
     this.transcript.record(id, "adviser", turn.text, turn.done);
+    if (turn.text.trim()) this.transcriptVersion += 1;
+    if (turn.done && turn.text.trim()) this.scheduleCheckpoint();
 
     if (!this.isMulti) {
       if (turn.done && turn.text.trim()) {
@@ -1113,6 +1201,7 @@ export class CoupleSession implements LiveSession {
       s.media.interrupt();
       this.emit({ type: "interrupted", speaker: who });
       this.transcript.markInterrupted(who);
+      this.transcriptVersion += 1;
       s.bridge.append(
         "thinking",
         "(The adviser cut you off before you finished that reply; they did not hear the rest. Do not repeat it unless they ask.)",

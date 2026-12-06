@@ -98,6 +98,16 @@ async function fakeOpenWebUI() {
       chats.push(b.chat);
       return send(200, { id: `chat-${chats.length}`, title: b.chat.title });
     }
+    const chatById = /^\/api\/v1\/chats\/chat-(\d+)$/.exec(p);
+    if (chatById) {
+      const idx = Number(chatById[1]) - 1;
+      if (!chats[idx]) return send(404, { detail: "not found" });
+      if (req.method === "GET") return send(200, { id: `chat-${idx + 1}`, chat: chats[idx] });
+      if (req.method === "POST") {
+        chats[idx] = b.chat;
+        return send(200, { id: `chat-${idx + 1}`, chat: b.chat });
+      }
+    }
     if (/^\/api\/v1\/chats\/[^/]+\/tags$/.test(p)) return send(200, []);
     return send(404, { detail: "not found" });
   });
