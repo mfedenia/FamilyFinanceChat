@@ -45,7 +45,7 @@ All services run on a shared bridge network `ai-net`.
 | Service | Image | Host Port | CPU / RAM Limit | Role |
 |---|---|---|---|---|
 | `proxy` | `caddy:2.10.2-alpine` | 80, 443 (public) | — | Reverse proxy: TLS, path routing, grading login (A16) |
-| `open-webui` | `ghcr.io/open-webui/open-webui:v0.11.4` | 3000 (`127.0.0.1`) | 2 CPU / 10 GB | Chat UI, LLM routing, user auth, chat history |
+| `open-webui` | `ghcr.io/open-webui/open-webui:v0.13.4` | 3000 (`127.0.0.1`) | 2 CPU / 10 GB | Chat UI, LLM routing, user auth, chat history |
 | `qdrant` | `qdrant/qdrant:latest` | none (internal) | — | Vector database for RAG |
 | `redis` | `valkey/valkey:8.0.1-alpine` | none (internal) | 512 MB | WebSocket session state |
 | `cadvisor` | `ghcr.io/google/cadvisor:0.55.1` | 8080 (`127.0.0.1`) | 0.5 CPU / 256 MB | Container CPU/memory/network metrics |
