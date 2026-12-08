@@ -30,7 +30,7 @@ fresh VM before release to confirm the merged commands. -->
 | Service | Address | What it is |
 |---|---|---|
 | `proxy` | `https://<PUBLIC_HOSTNAME>` (ports 80 and 443) | Caddy reverse proxy: TLS certificates, routing, and the instructor login for grading. The only public entry point |
-| `open-webui` | `https://<PUBLIC_HOSTNAME>/` (`127.0.0.1:3000` on the VM) | The chat app students use (Open WebUI v0.11.4) |
+| `open-webui` | `https://<PUBLIC_HOSTNAME>/` (`127.0.0.1:3000` on the VM) | The chat app students use (Open WebUI v0.13.4) |
 | `grading` | `https://<PUBLIC_HOSTNAME>/grading/` | Grading dashboard for instructors (no port of its own) |
 | `grafana` | `https://<PUBLIC_HOSTNAME>/grafana/` (`127.0.0.1:3001` on the VM) | Dashboards |
 | `prometheus` | `http://localhost:9090` on the VM | Metrics database (30-day retention) |
