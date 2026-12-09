@@ -707,10 +707,45 @@ through the proxy, and a failure there only shows up in a browser.
 - **Add, remove or change an instructor:** edit `proxy/grading_users.caddy` (step 2c), then apply
   it with no downtime: `docker compose exec proxy caddy reload --config /etc/caddy/Caddyfile`.
 - **Certificates** renew automatically. They live in the `caddy-data` volume; do not delete it,
-  or every recreate requests a new certificate and can hit Let's Encrypt's rate limits.
+  or every recreate requests a new certificate and can hit Let's Encrypt's rate limits. On a
+  firewalled VM, certbot renews them instead (next section).
 - **Recovery route if the proxy is down:** `ssh -L 3000:localhost:3000 <user>@<vm>` and open
   `http://localhost:3000` (Open WebUI), or forward 3001 and open `http://localhost:3001/grafana/`.
   The grading dashboard has no such route, because it is built for `/grading/` behind the proxy.
+
+### Certificate on a firewalled VM
+
+Caddy proves it controls the hostname by letting Let's Encrypt connect to it on port 80 or 443.
+The production VM's GCP firewall (`uw-default-firewall-wsb-hc-qasap`, managed by the university)
+admits only UW campus and IAP addresses, so that connection times out:
+
+```
+Timeout during connect (likely firewall problem)
+```
+
+certbot on the VM already holds a certificate for `case.fedenia.us` and renews it through
+Cloudflare DNS (`authenticator = dns-cloudflare`), which needs no inbound connection. Caddy serves
+that certificate instead of requesting its own. Nothing about the routing changes.
+
+```bash
+cd /opt/openwebui/FamilyFinanceChat
+sudo cp proxy/tls_files.caddy.example proxy/tls_files.caddy          # gitignored
+sudo sed -i 's/^# tls /tls /' proxy/tls_files.caddy                   # enable the tls line
+sudo grep '^tls ' proxy/tls_files.caddy                               # check the hostname in both paths
+sudo install -m 755 scripts/certbot-deploy-restart-proxy.sh \
+  /etc/letsencrypt/renewal-hooks/deploy/restart-proxy.sh
+sudo docker compose up -d proxy
+curl -sI https://case.fedenia.us/ | head -1                           # HTTP/2 200
+```
+
+- **Renewal** is certbot's job, so keep its timer or cron job enabled; only nginx is retired.
+  Caddy does not reload a certificate loaded from files, so the deploy hook restarts the proxy
+  after each successful renewal (a second of downtime about every 60 days).
+- **Check it** with `sudo certbot renew --dry-run` and, after a real renewal,
+  `journalctl -t certbot-deploy` (the hook's log line).
+- **The `/etc/letsencrypt` mount** is read-only and is used only when `proxy/tls_files.caddy`
+  exists. On a machine without that folder, Docker mounts an empty one and Caddy issues its own
+  certificate as usual.
 
 ### Moving an existing install behind the proxy
 
