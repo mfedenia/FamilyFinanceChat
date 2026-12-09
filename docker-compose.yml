@@ -268,6 +268,9 @@ services:
       - path: ./avatar/.env
         required: false
     environment:
+      # Overrides the root .env, which belongs to Open WebUI and may set PORT=8080. The proxy
+      # (avatar:8787) and the healthcheck below expect 8787.
+      - PORT=8787
       - OPENWEBUI_BASE_URL=http://open-webui:8080
       - TRANSCRIPTS_DIR=/data/transcripts
       - REQUIRE_AUTH=true
@@ -304,6 +307,11 @@ services:
       # Certificates and ACME account. Keep it: re-issuing on every recreate hits rate limits.
       - caddy-data:/data
       - caddy-config:/config
+      # certbot's certificates, read only. Used only when proxy/tls_*.caddy points at them: the
+      # production VM sits behind a campus-only firewall, so Let's Encrypt cannot reach Caddy and
+      # certbot obtains the certificate through Cloudflare DNS instead (SETUP.md, "Certificate on
+      # a firewalled VM"). Where the folder does not exist, Docker mounts an empty one.
+      - /etc/letsencrypt:/etc/letsencrypt:ro
     logging:
       driver: json-file
       options:

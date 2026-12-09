@@ -21,6 +21,8 @@ build/
 
 # Reverse-proxy accounts (bcrypt hashes) live only on the VM; see proxy/grading_users.caddy.example
 proxy/grading_users.caddy
+# Per-VM TLS override (certificate paths); see proxy/tls_files.caddy.example
+proxy/tls_*.caddy
 
 # IDE
 .vscode/
