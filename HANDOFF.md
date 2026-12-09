@@ -103,7 +103,9 @@ Items carried over from earlier handoffs that are still open:
 
 1. **Replace basic auth with SSO** for the grading dashboard (`SETUP.md` §9).
 
-2. **Alert when the model provider fails.** The chat error-rate alert (A20) is built on Open WebUI's HTTP metrics, but web-UI chats report model-provider failures (quota, bad key, outage) over the websocket after the HTTP request has already returned 200. So the most likely real failure, the OpenAI key running out, does not trip any alert. Closing that needs a different signal, e.g. a sidecar that sends a tiny chat completion every few minutes through the public API and exposes success/failure to Prometheus.
+2. **Decide whether to keep alerting (A20), then either drop it or build it out.** A20 added a GCP uptime check on `/ready` that emails a named person (`scripts/gcp_uptime_alert.sh`). It also added Grafana alert rules for Open WebUI memory and chat error rate (`monitoring/grafana/provisioning/alerting/`). The instructor has not confirmed this feature is wanted.
+   - **To drop it:** delete the GCP uptime check (it lives in GCP, not the repo) and the two alerting provisioning files. Also remove the required `ALERT_EMAIL` and `SMTP_*` variables from `docker-compose.yml` and `SETUP.md`. Dashboards and metrics are unaffected.
+   - **To build it out:** the biggest gap is the model provider. The chat error-rate alert is built on Open WebUI's HTTP metrics, but web-UI chats report model-provider failures (quota, bad key, outage) over the websocket after the HTTP request has already returned 200. So the most likely real failure, the OpenAI key running out, does not trip any alert. Closing that needs a different signal, e.g. a sidecar that sends a tiny chat completion every few minutes through the public API and exposes success/failure to Prometheus. Other options: alerts for the avatar service and grading container, and agreeing who receives alerts and when (e.g. during exam windows).
 
 3. **Automate deployment.** CI now runs a smoke test and compatibility guards on every push, but deploying to the VM is still manual.
 
