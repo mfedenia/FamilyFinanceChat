@@ -179,6 +179,10 @@ Upgrading Open WebUI: follow the runbook in SETUP.md. Do not edit Open WebUI its
 **Platform and avatar**
 
 - Automate more of the deployment and keep the VM in line with the repository.
+- **Alerting: keep or drop.** We added an uptime email on `/ready` and Grafana alerts for memory and
+  chat errors (A20), but the instructor has not confirmed they want this. Either remove it, or build
+  it out, for example by alerting when the OpenAI key runs out, which it does not catch today. See
+  [HANDOFF.md](HANDOFF.md#what-we-would-do-next).
 - Evaluate the avatar experience with real students: latency, cost, and learning outcomes.
 - Finish the documentation pass for the next team.
 
