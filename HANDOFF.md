@@ -84,7 +84,21 @@ research records, not a supported runtime.
 
 ## What We Would Do Next
 
-The README's [future-work section](README.md#what-we-would-work-on-next) is the current list.
+The README's [future-work section](README.md#what-we-would-work-on-next) is the current list. In
+short:
+
+- **Grading system and dashboard integration (biggest gap).** Avatar meetings already reach
+  Open WebUI as chats, but the dashboard grades them like text. Next steps:
+  - show spoken sessions alongside text sessions and filter and compare by modality;
+  - add spoken-session metrics such as interruptions, talk-time ratio and hesitation;
+  - grade how a student handles a couple;
+  - check the rubric and ABI scores against instructor judgement and let instructors edit the
+    rubric without code changes;
+  - build instructor workflow features: student feedback views, gradebook export, and
+    per-assignment and per-scenario views.
+- **Avatar evaluation** with real students: latency, cost, and learning outcomes.
+- **Keep the VM in line with the repository** and finish the documentation pass.
+
 Items carried over from earlier handoffs that are still open:
 
 1. **Replace basic auth with SSO** for the grading dashboard (`SETUP.md` §9).
