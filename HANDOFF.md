@@ -41,6 +41,9 @@ We built staging and test Docker stacks. The staging environment was never fully
 ### Filter Function must be manually re-installed after every deployment
 The Chat Metrics filter (`monitoring/chat_metrics_filter.py`) is installed through the OpenWebUI admin UI and is not persisted in any config file. Every time you deploy a fresh instance you must re-install it. See `monitoring/README.md` for exact steps. Without it, Grafana shows no chat metrics.
 
+### Grading dashboard shows only `user` accounts
+It extracts `EXTRACT_USER_ROLES=user`. On 2026-12-08, 45 student accounts (62 chats) were `pending`, presumably locked after the term, so the dashboard showed 2 students. Awaiting instructor confirmation; to include them, set `EXTRACT_USER_ROLES=user,pending` in `grading_feature/.env`.
+
 ### Grading dashboard login is HTTP basic auth, not SSO
 Since A16 (Nov 2026) the dashboard is reached at `https://<PUBLIC_HOSTNAME>/grading/` through the Caddy reverse proxy, which holds one basic-auth account per instructor in `proxy/grading_users.caddy` on the VM (gitignored). University SSO was not arranged this term. Accounts are managed by hand on the VM, and there is no per-instructor audit beyond the proxy's access log. The OIDC path is written down in `SETUP.md` §9. **The A16 acceptance test, a non-developer professor logging in and grading with no help, has to be done on the VM after deployment; it cannot be done from a branch.**
 
@@ -58,7 +61,7 @@ OpenWebUI does not expose a `/metrics` endpoint. We considered a scraping sideca
 The previous implementation read OpenWebUI's SQLite database directly with raw SQL. This broke every time OpenWebUI changed its schema. We migrated to the public REST API (`/api/v1/users/all`, `/api/v1/chats/all/db`) which is versioned and stable. The `--legacy` flag and stub in `extract_chats.py` have been deleted — direct SQLite reads are forbidden (policy F5), and the REST API is the only supported extraction path.
 
 ### Caddy as the reverse proxy, and basic auth as the fallback (A16)
-We chose Caddy over Nginx because it obtains and renews Let's Encrypt certificates by itself. With Nginx we would need certbot, a renewal timer, and a reload hook, which is three more things to forget on a VM nobody watches. Caddy also proxies WebSockets with no extra configuration (Open WebUI streams chat replies over one), and it has bcrypt basic auth built in. The proxy is the only container published beyond localhost, and CI fails if another service in `docker-compose.yml` is published on all interfaces (`scripts/ci/compat_guards.sh`, check 6).
+We chose Caddy over Nginx because it obtains and renews Let's Encrypt certificates by itself. With Nginx we would need certbot, a renewal timer, and a reload hook, which is three more things to forget on a VM nobody watches. Caddy also proxies WebSockets with no extra configuration (Open WebUI streams chat replies over one), and it has bcrypt basic auth built in. On production that first reason did not hold: the campus-only GCP firewall stops Let's Encrypt reaching Caddy, so Caddy serves the certificate certbot already renews through Cloudflare DNS, and certbot must stay installed (`SETUP.md`, "Certificate on a firewalled VM"). The proxy is the only container published beyond localhost, and CI fails if another service in `docker-compose.yml` is published on all interfaces (`scripts/ci/compat_guards.sh`, check 6).
 
 Open WebUI and Grafana keep their own logins and get no proxy auth: they have real user accounts, and a second basic-auth prompt in front of them would only add friction (and Grafana treats a basic-auth header as an API login). The grading dashboard has no accounts of its own, so the proxy supplies them. If the accounts file is missing, the dashboard fails closed with 401 and the rest of the site keeps working.
 
@@ -97,7 +100,8 @@ short:
   - build instructor workflow features: student feedback views, gradebook export, and
     per-assignment and per-scenario views.
 - **Avatar evaluation** with real students: latency, cost, and learning outcomes.
-- **Keep the VM in line with the repository** and finish the documentation pass.
+- **Keep the VM in line with the repository.** It matched `main` on 2026-12-08 (see
+  `docs/memory/vm-state-differs-from-repo.md`); deploy only from `main` with `docker compose`, never by hand.
 
 Items carried over from earlier handoffs that are still open:
 
