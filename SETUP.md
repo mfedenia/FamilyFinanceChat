@@ -44,10 +44,6 @@ fresh VM before release to confirm the merged commands. -->
 Only the proxy's ports 80 and 443 should ever be reachable from outside the VM. Everything else is
 bound to localhost or is internal-only, and most of those services have no login.
 
-<!-- TODO-A19: pushgateway is commented out in docker-compose.yml on main and has no scrape job in
-prometheus.yml. P1 must restore both (the team decided to keep the filter). Remove this
-comment once merged. -->
-
 ---
 
 ## Prerequisites
