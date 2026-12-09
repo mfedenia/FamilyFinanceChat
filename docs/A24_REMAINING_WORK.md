@@ -38,10 +38,6 @@ order. Each step tells you what you should see when it worked; if you see someth
 
 Only ports 3000 and 3001 should ever be reachable from outside the VM. The others have no login.
 
-<!-- TODO-A19: pushgateway is commented out in docker-compose.yml on main and has no scrape job in
-prometheus.yml. P1 must restore both (the team decided to keep the filter). Remove this
-comment once merged. -->
-
 ---
 
 ## Prerequisites

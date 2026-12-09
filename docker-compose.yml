@@ -167,16 +167,18 @@ services:
       - "--storage.tsdb.path=/prometheus"
       - "--storage.tsdb.retention.time=30d"
 
-  # # Receives metrics from Open WebUI Filter Functions (HTTP push); Prometheus scrapes this target.
-  # pushgateway:
-  #   image: prom/pushgateway:v1.8.0
-  #   container_name: pushgateway
-  #   restart: unless-stopped
-  #   networks: [ai-net]
-  #   ports:
-  #     - "9091:9091"
-  #   command:
-  #     - "--web.enable-lifecycle"
+  # Receives chat metrics pushed by the Chat Metrics Filter Function (HTTP push); Prometheus
+  # scrapes it (prometheus.yml, job "pushgateway"). Kept because native OTel does not export
+  # openwebui_chat_completion_seconds (A19). Localhost only: it has no authentication.
+  pushgateway:
+    image: prom/pushgateway:v1.8.0
+    container_name: pushgateway
+    restart: unless-stopped
+    networks: [ai-net]
+    ports:
+      - "127.0.0.1:9091:9091"
+    command:
+      - "--web.enable-lifecycle"
 
   metrics-exporter:
     build: ./monitoring/exporter
