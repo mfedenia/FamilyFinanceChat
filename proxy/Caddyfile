@@ -6,13 +6,21 @@
 #   https://$PUBLIC_HOSTNAME/          -> Open WebUI   (its own login)
 #   https://$PUBLIC_HOSTNAME/grading/  -> grading dashboard (HTTP basic auth, below)
 #   https://$PUBLIC_HOSTNAME/grafana/  -> Grafana      (its own login)
+#   https://$PUBLIC_HOSTNAME/avatar/   -> avatar app
 #
-# TLS is automatic: Caddy obtains and renews a Let's Encrypt certificate for PUBLIC_HOSTNAME,
-# which must resolve to the VM with ports 80 and 443 open. PUBLIC_HOSTNAME=localhost gives a
-# self-signed certificate for local testing. Setup and operations: SETUP.md section 9.
+# TLS is automatic by default: Caddy obtains and renews a Let's Encrypt certificate for
+# PUBLIC_HOSTNAME, which must resolve to the VM with ports 80 and 443 reachable from the internet.
+# PUBLIC_HOSTNAME=localhost gives a self-signed certificate for local testing.
+#
+# A VM behind a firewall that Let's Encrypt cannot get through (the production VM is) adds a
+# proxy/tls_*.caddy file (gitignored) that loads certbot's certificate instead; see
+# proxy/tls_files.caddy.example. Setup and operations: SETUP.md section 9.
 
 {$PUBLIC_HOSTNAME} {
 	log
+
+	# Optional TLS override (see the header). No matching file: automatic HTTPS as above.
+	import tls_*.caddy
 
 	# --- Grading dashboard --------------------------------------------------------------
 	# The image is built with VITE_BASE=/grading/; the prefix is stripped here because the

@@ -1,0 +1,19 @@
+# Serve certbot's certificate instead of letting Caddy request one (optional).
+#
+# Use this only where Let's Encrypt cannot connect to the VM on port 80 or 443. The production
+# VM is one: its GCP firewall admits only campus addresses, so Caddy's own HTTP/TLS challenge
+# times out, while certbot renews through Cloudflare DNS and needs no inbound connection.
+#
+# On the VM:
+#
+#   sudo cp proxy/tls_files.caddy.example proxy/tls_files.caddy      # gitignored
+#   (uncomment the tls line below and check the hostname)
+#   sudo install -m 755 scripts/certbot-deploy-restart-proxy.sh \
+#       /etc/letsencrypt/renewal-hooks/deploy/restart-proxy.sh
+#   sudo docker compose up -d proxy
+#
+# Caddy does not renew or reload a certificate loaded from files. certbot renews it, and the
+# deploy hook restarts the proxy so Caddy reads the new files. Full steps: SETUP.md,
+# "Certificate on a firewalled VM".
+#
+# tls /etc/letsencrypt/live/case.fedenia.us/fullchain.pem /etc/letsencrypt/live/case.fedenia.us/privkey.pem
