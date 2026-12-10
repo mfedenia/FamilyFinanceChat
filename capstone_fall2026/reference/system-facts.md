@@ -27,7 +27,7 @@ them will have moved.
 | Unpinned images | `qdrant:latest`, `cadvisor:latest` | `docker-compose.yml` |
 | Uploads | GCS bucket mounted at `/mnt/gcs/fin602` | `docker-compose.yml` |
 | Grading dashboard | FastAPI + React/Vite, one `grading` container (A15, Oct 2026), served at `/grading/` behind the reverse proxy's basic auth (A16, Nov 2026) | `grading_feature/Dockerfile`, `docker-compose.yml`, `SETUP.md` §8–9 |
-| Public entry point | Caddy `proxy` container, ports 80/443, automatic Let's Encrypt TLS; every other port bound to `127.0.0.1` (A16) | `proxy/Caddyfile`, `docker-compose.yml`, `SETUP.md` §9 |
+| Public entry point | Caddy `proxy` container, ports 80/443, TLS from certbot's Let's Encrypt certificate on the VM (campus-only firewall; `SETUP.md` "Certificate on a firewalled VM"); every other port bound to `127.0.0.1` (A16) | `proxy/Caddyfile`, `docker-compose.yml`, `SETUP.md` §9 |
 
 **Compliance check performed for this deck:** no compose file in the repository mounts a host
 path into `/app/backend/open_webui/**`. `docker-compose.test.yml` uses named volumes only. The

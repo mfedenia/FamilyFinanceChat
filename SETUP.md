@@ -186,7 +186,7 @@ Open the file (`nano .env`) and replace the remaining `REPLACE_ME` values:
 | `GRAFANA_ADMIN_PASSWORD` | A password you choose for Grafana's `admin` user. Save it in a password manager |
 | `ALERT_EMAIL` | The person Grafana alerts go to. A real, monitored address |
 | `SMTP_HOST` | The mail server Grafana sends alerts through, as `host:port`, e.g. `smtp.gmail.com:587` |
-| `SMTP_USER` | The SMTP login. For Gmail, the account address |
+| `SMTP_USER` | The SMTP login. For Gmail, the account address. It is also the sender address, so it must look like an email address: Grafana 13 refuses to start otherwise. With no mail account yet, use placeholders (`alerts-disabled@example.invalid`, `SMTP_HOST=localhost:25`); alerts then go nowhere |
 | `SMTP_PASSWORD` | The SMTP password. For Gmail, an [app password](https://myaccount.google.com/apppasswords), not the account password |
 
 Check that nothing is left:
@@ -569,7 +569,7 @@ from the keyboard, so it stays out of your shell history:
 
 ```bash
 read -rs GF_PW && printf '%s\n' "$GF_PW" | \
-  docker compose exec -T grafana grafana-cli admin reset-admin-password --password-from-stdin
+  docker compose exec -T grafana grafana cli admin reset-admin-password --password-from-stdin
 unset GF_PW
 ```
 
@@ -785,6 +785,8 @@ is the documented fallback. When a client registration exists:
 | `required variable PUBLIC_HOSTNAME is missing` | Root `.env` has no `PUBLIC_HOSTNAME` | Add it (step 2a); use `localhost` on a workstation |
 | `docker compose up` says `Set GRAFANA_ADMIN_PASSWORD` | Missing from `.env` | Add `GRAFANA_ADMIN_PASSWORD=...` to `.env` (step 2a) |
 | `docker compose up` says `Set ALERT_EMAIL...` or `Set SMTP_...` | Alert email variables missing from `.env` | Add them (step 2a) |
+| Grafana keeps restarting: `invalid email address for SMTP from_address` | `SMTP_USER` is not an email address | Use an address, or set `SMTP_FROM_ADDRESS` (step 2a) |
+| Avatar or grading refresh gets `401 Unauthorized` from Open WebUI | `OPENWEBUI_API_KEY` is not an API key (a copied browser token starts with `eyJ` and expires), or `grading_feature/.env` still sets `OPENWEBUI_BEARER_TOKEN`, which takes precedence | Create an `sk-…` key (Settings → Account → API Keys) as an admin; comment out `OPENWEBUI_BEARER_TOKEN` |
 | `cp: cannot stat '.env.staging.example'` | Old instructions; that file doesn't exist | Use the template in step 2a |
 | `permission denied ... docker.sock` | Your user isn't in the `docker` group | `sudo usermod -aG docker "$USER"`, then log out and in |
 | `no space left on device` while pulling | Images need several GB | Free space (`docker image prune` removes unused images; check first with `docker images`), or enlarge the disk |
